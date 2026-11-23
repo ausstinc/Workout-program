@@ -93,6 +93,16 @@ h1.view { font: 800 34px/1 var(--display); text-transform: uppercase; margin: 0;
 .chip.good { background: var(--good-soft); color: var(--good); }
 .chip.pr { background: var(--mustard); color: var(--on-mustard); }
 
+/* Day picker on the Today card */
+.daypick { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.daypick button { border: 1px solid color-mix(in srgb, var(--on-sage) 40%, transparent); background: transparent; color: var(--on-sage); border-radius: 8px; min-height: 48px; padding: 4px 2px; font: 700 15px/1.05 var(--display); text-transform: uppercase; letter-spacing: .03em; }
+.daypick button small { display: block; font: 500 10px var(--body); text-transform: none; letter-spacing: 0; opacity: .85; margin-top: 2px; }
+.daypick button[aria-pressed="true"] { background: var(--on-sage); color: var(--sage-strong); border-color: var(--on-sage); }
+.switchrow { display: grid; gap: 6px; font-size: 13px; }
+.switchrow .seg { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.switchrow .seg button { padding: 6px 4px; }
+.switchrow .warn { color: var(--bad); }
+
 /* 48-cell program strip: one cell per workout */
 .strip { display: grid; grid-template-columns: repeat(12, 1fr); gap: 3px; }
 .strip .wk { display: grid; gap: 3px; }
@@ -260,6 +270,8 @@ const state = {
   open: null,      // session id shown in the workout view
   progEx: null,    // exercise picked on Progress
   progWeek: null,  // week picked on Program
+  pick: null,      // {w, d}: workout picked on Today instead of the next one up
+  switchArm: null, // day tapped once in "Switch workout", waiting for a confirming tap
 };
 
 /* ---------- helpers ---------- */
@@ -439,6 +451,29 @@ function startSession(w, d) {
   persist(s);
   go("workout", s.id);
 }
+// Move a workout to another day of the same week. Sets already logged for an
+// exercise the new day also has (same lift or one of its swaps) come along.
+function carriedFrom(s, d) {
+  return P.days[d].exercises.map((e, i) => {
+    const names = [e.name, variantFor(d, i)].concat(e.subs.map((x) => x.name));
+    return s.ex.find((x) => names.includes(x.name) && x.sets.some((t) => t.done)) || null;
+  });
+}
+function lostSets(s, d) {
+  const kept = carriedFrom(s, d);
+  return s.ex.filter((x) => !kept.includes(x)).reduce((a, x) => a + x.sets.filter((t) => t.done).length, 0);
+}
+function switchDay(s, d) {
+  const kept = carriedFrom(s, d);
+  s.ex = P.days[d].exercises.map((e, i) => {
+    const prev = kept[i];
+    return { name: prev ? prev.name : variantFor(d, i), note: prev ? prev.note : "", tech: false, skipped: false,
+      sets: Array.from({ length: e.sets }, (_, k) => prev && prev.sets[k] ? { ...prev.sets[k] } : { w: "", r: "", rir: "", done: false }) };
+  });
+  s.day = d;
+  persist(s);
+  toast("Switched to " + dayName(d));
+}
 function finishSession(s) {
   s.status = "done";
   s.finishedAt = s.finishedAt || Date.now();
@@ -531,19 +566,26 @@ function viewToday() {
       '<p class="sub">Started ' + dur(Date.now() - act.startedAt) + " ago · " + st.sets + " sets logged</p>" +
       '<button class="btn primary block" data-act="open" data-id="' + act.id + '">Resume workout</button></section>';
   } else if (nx) {
+    const pd = state.pick && state.pick.w === nx.w ? state.pick.d : nx.d;
+    const prior = sessionFor(nx.w, pd);
     const last = done[0];
     const restNote = last && (last.day === 0 || last.day === 3) && Date.now() - (last.finishedAt || last.startedAt) < 36 * 3600e3
       ? '<p class="sub">The program schedules 1–2 rest days after ' + esc(dayName(last.day)) + ".</p>" : "";
-    h += '<section class="card hero"><div class="eyebrow">Next up · Week ' + nx.w + " of " + P.weeks.length + " · " + esc(weekTag(nx.w)) + "</div>" +
-      '<p class="big">' + esc(dayName(nx.d)) + "</p>" +
-      '<p class="sub">' + P.days[nx.d].exercises.length + " exercises · " + esc(weekBlurb(nx.w)) + "</p>" + restNote +
-      '<button class="btn primary block" data-act="start" data-w="' + nx.w + '" data-d="' + nx.d + '">Start workout</button>' +
+    h += '<section class="card hero"><div class="eyebrow">' + (pd === nx.d ? "Next up" : "Your pick") + " · Week " + nx.w + " of " + P.weeks.length + " · " + esc(weekTag(nx.w)) + "</div>" +
+      '<div class="daypick" role="group" aria-label="Choose today\'s workout">' + P.days.map((day, d) =>
+        '<button type="button" data-act="pick" data-d="' + d + '" aria-pressed="' + (d === pd) + '">' + esc(day.name) +
+        "<small>" + (isDone(nx.w, d) ? "Done ✓" : d === nx.d ? "Next up" : "&nbsp;") + "</small></button>").join("") + "</div>" +
+      '<p class="big">' + esc(dayName(pd)) + "</p>" +
+      '<p class="sub">' + P.days[pd].exercises.length + " exercises · " + esc(weekBlurb(nx.w)) + "</p>" + (pd === nx.d ? restNote : "") +
+      (prior && prior.status === "done" ? '<p class="sub">You already did this one on ' + dateStr(prior.finishedAt || prior.startedAt) + ". Starting it again logs a second session.</p>" : "") +
+      '<button class="btn primary block" data-act="start" data-w="' + nx.w + '" data-d="' + pd + '">Start ' + esc(dayName(pd)) + "</button>" +
       stripHtml() + '<div class="small" style="opacity:.85">' + count + " of " + TOTAL + " workouts done</div></section>";
   } else {
     h += '<section class="card hero"><div class="eyebrow">Program complete</div><p class="big">All 12 weeks done</p><p class="sub">Every workout is logged. Check Progress for your numbers, or start again from Week 1 in Program.</p>' + stripHtml() + "</section>";
   }
   if (nx && !act) {
-    h += '<h2 class="sec">Today\'s exercises</h2><section class="card">' + dayPreview(nx.w, nx.d) + "</section>";
+    const pd = state.pick && state.pick.w === nx.w ? state.pick.d : nx.d;
+    h += '<h2 class="sec">Today\'s exercises</h2><section class="card">' + dayPreview(nx.w, pd) + "</section>";
   }
   h += '<h2 class="sec">Warm-up</h2><section class="card prose"><p>5–10 minutes of light cardio, then the warm-up sets listed on each exercise. Tap “Warm-up sets” on an exercise for weights worked out from your working load.</p></section>';
   if (done.length) {
@@ -595,6 +637,13 @@ function viewWorkout() {
   let h = '<div class="spread"><div><div class="eyebrow">Week ' + w + " · " + esc(weekTag(w)) + "</div><h1 class=\"view\">" + esc(day.name) + "</h1>" +
     '<p class="sub">' + (s.status === "active" ? 'Elapsed <span class="num" id="elapsed">' + mmss((Date.now() - s.startedAt) / 1000) + "</span> · " : dateStr(s.startedAt, { weekday: "long", month: "short", day: "numeric" }) + " · ") +
     st.sets + "/" + totalSets + " sets</p></div></div>";
+  const arm = state.switchArm != null && state.switchArm !== s.day ? state.switchArm : null;
+  const lost = arm != null ? lostSets(s, arm) : 0;
+  h += '<div class="switchrow"><span class="muted">Switch workout (Week ' + w + ")</span>" +
+    '<span class="seg" role="group" aria-label="Switch workout">' + P.days.map((x, d) =>
+      '<button type="button" data-act="switchday" data-d="' + d + '" aria-pressed="' + (d === s.day) + '">' + esc(d === arm ? "Tap to confirm" : x.name) + "</button>").join("") + "</span>" +
+    (arm != null ? '<span class="' + (lost ? "warn" : "muted") + '">' + (lost ? "Switching to " + esc(dayName(arm)) + " drops " + lost + " logged set" + (lost > 1 ? "s" : "") + " that " + esc(dayName(arm)) + " doesn't include. Tap it again to switch."
+      : "Tap " + esc(dayName(arm)) + " again to switch. Sets for shared exercises carry over.") + "</span>" : "") + "</div>";
   if (weekInfo(w).label) h += '<div class="tech"><b>' + esc(weekTag(w)) + "</b>" + esc(weekBlurb(w)) + "</div>";
   h += s.ex.map((x, i) => exCard(s, x, i)).join("");
   h += '<section class="card"><label class="field" for="snotes"><span>Workout notes</span><textarea id="snotes" data-f="snotes" rows="2" placeholder="Energy, sleep, gym was busy…">' + esc(s.notes) + "</textarea></label>" +
@@ -909,7 +958,15 @@ document.addEventListener("click", (ev) => {
   if (!b) return;
   unlockAudio();
   const act = b.dataset.act, s = state.sessions[state.open];
-  if (act === "start") startSession(+b.dataset.w, +b.dataset.d);
+  if (act !== "switchday") state.switchArm = null;
+  if (act === "start") { state.pick = null; startSession(+b.dataset.w, +b.dataset.d); }
+  else if (act === "pick") { const nx = nextUp(); state.pick = nx ? { w: nx.w, d: +b.dataset.d } : null; render(); }
+  else if (act === "switchday" && s) {
+    const d = +b.dataset.d;
+    if (d === s.day) { state.switchArm = null; render(); }
+    else if (state.switchArm === d) { state.switchArm = null; switchDay(s, d); render(); window.scrollTo(0, 0); }
+    else { state.switchArm = d; render(); }
+  }
   else if (act === "open") go("workout", b.dataset.id);
   else if (act === "go") go(b.dataset.v);
   else if (act === "week") { state.progWeek = +b.dataset.w; render(); }
