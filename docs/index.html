@@ -156,6 +156,10 @@ h1.view { font: 800 34px/1 var(--display); text-transform: uppercase; margin: 0;
 .tech b { display: block; font-size: 12px; letter-spacing: .06em; text-transform: uppercase; }
 .hint { font-size: 13px; display: grid; gap: 2px; }
 .hint .up { color: var(--good); font-weight: 600; }
+.hint .dl { font-weight: 600; }
+.tech.banner b { display: inline; font-size: inherit; letter-spacing: 0; text-transform: none; }
+.assistsw { display: flex; gap: 8px; align-items: center; font-size: 13px; }
+.assistsw input { width: 18px; height: 18px; accent-color: var(--sage); }
 .ex details { border-top: 1px solid var(--line); }
 .ex summary { padding: 10px 14px; font-size: 13px; font-weight: 600; color: var(--muted); cursor: pointer; list-style: none; display: flex; justify-content: space-between; }
 .ex summary::-webkit-details-marker { display: none; }
@@ -347,6 +351,142 @@ function parseWorkbook(XLSX, data) {
 }
 if (typeof module !== "undefined") module.exports = { parseWorkbook };
 
+// Deload-week load suggestions. Pure functions: they read the program and
+// logged sessions and never change them.
+
+// Everything tunable lives here.
+const DELOAD_CONFIG = {
+  loadFactor: 0.875,   // normal loaded exercises: source load × this
+  assistFactor: 1.15,  // assisted exercises: source assistance × this
+  minRir: 2,           // a deload RIR below this is shown as `rirFloor`
+  rirFloor: "2-3",
+  // Rounding steps by equipment, per unit. Dumbbells drop to the light step
+  // when the suggested load is at or under `dumbbellLightMax`.
+  increments: {
+    lb: { barbell: 5, machine: 5, dumbbell: 5, dumbbellLight: 2.5, dumbbellLightMax: 20, cable: 2.5, assisted: 5, other: 5 },
+    kg: { barbell: 2.5, machine: 2.5, dumbbell: 2, dumbbellLight: 1, dumbbellLightMax: 10, cable: 1.25, assisted: 2.5, other: 2.5 },
+  },
+  // First match on the exercise name wins.
+  equipment: [
+    { type: "assisted", pattern: /assist/i },
+    { type: "cable", pattern: /cable|pulldown|pushdown|crossover|kickback|bayesian|face pull/i },
+    { type: "dumbbell", pattern: /\bDB\b|dumbbell/i },
+    { type: "barbell", pattern: /barbell|\bRDL\b|deadlift/i },
+    { type: "machine", pattern: /machine|smith|leg press|leg extension|leg curl|pec deck|hack|pendulum|belt squat|t-bar|calf|shrug|hip thrust/i },
+    { type: "barbell", pattern: /squat|bench press/i },
+  ],
+  // Exercises where a load can mean assistance (an assisted machine). The
+  // card offers a "load is assistance" switch for these.
+  maybeAssisted: /pull-?up|chin-?up|\bdips?\b/i,
+};
+
+function deloadIsWeek(program, week) {
+  const info = program && program.weeks && program.weeks[week - 1];
+  return !!(info && /deload/i.test(info.label || ""));
+}
+
+function deloadEquipment(name, assisted, cfg = DELOAD_CONFIG) {
+  if (assisted) return "assisted";
+  const hit = cfg.equipment.find((e) => e.pattern.test(name || ""));
+  return hit ? hit.type : "other";
+}
+
+function deloadRound(value, type, unit, cfg = DELOAD_CONFIG) {
+  const inc = cfg.increments[unit] || cfg.increments.lb;
+  let step = inc[type] || inc.other;
+  if (type === "dumbbell" && value <= inc.dumbbellLightMax) step = inc.dumbbellLight;
+  return Math.round(Math.round(value / step) * step * 100) / 100;
+}
+
+const deloadNum = (v) => (v === "" || v == null || isNaN(+v) ? null : +v);
+const deloadFmt = (v) => String(Math.round(v * 100) / 100);
+function deloadRange(s) {
+  const m = /^(\d+)(?:-(\d+))?/.exec(s || "");
+  return m ? [+m[1], +(m[2] || m[1])] : null;
+}
+
+// The most recent finished, non-deload session with logged sets in this slot
+// (same day, same position). A substitution logged in the slot counts.
+function deloadSource(program, sessions, day, slot, excludeId) {
+  let best = null;
+  for (const s of sessions || []) {
+    if (!s || s.deleted || s.status !== "done" || s.id === excludeId || s.day !== day) continue;
+    if (deloadIsWeek(program, s.week)) continue;
+    const x = s.ex && s.ex[slot];
+    const sets = x ? (x.sets || []).filter((t) => t && t.done && (deloadNum(t.w) != null || deloadNum(t.r) != null)) : [];
+    if (!sets.length) continue;
+    const t = s.finishedAt || s.startedAt || 0;
+    if (!best || t > best.t) best = { session: s, name: x.name, sets, t };
+  }
+  return best;
+}
+
+// Heaviest set that reached the bottom of the rep range; if none did, the heaviest set.
+function deloadSourceSet(sets, reps) {
+  const lo = (deloadRange(reps) || [0])[0];
+  const heaviest = (list) => list.reduce((a, t) => {
+    if (!a) return t;
+    const wa = deloadNum(a.w) ?? -1, wt = deloadNum(t.w) ?? -1;
+    return wt > wa || (wt === wa && (deloadNum(t.r) || 0) > (deloadNum(a.r) || 0)) ? t : a;
+  }, null);
+  return heaviest(sets.filter((t) => (deloadNum(t.r) || 0) >= lo)) || heaviest(sets);
+}
+
+function deloadRepsText(reps) {
+  const r = deloadRange(reps);
+  if (!r) return null;
+  const mid = Math.floor((r[0] + r[1]) / 2);
+  return mid > r[0] ? r[0] + "-" + mid : String(r[0]);
+}
+
+function deloadRirText(rirs, cfg = DELOAD_CONFIG) {
+  const vals = (rirs || []).map(deloadNum).filter((v) => v != null);
+  if (!vals.length) return cfg.rirFloor;
+  const lo = Math.min(...vals), hi = Math.max(...vals);
+  if (lo < cfg.minRir) return cfg.rirFloor;
+  return lo === hi ? String(lo) : lo + "-" + hi;
+}
+
+/*
+ * opts: { program, sessions, week, day, slot, name, unit, assisted, excludeId, config }
+ * Returns { kind, load, reps, rir, source, text } where kind is
+ * "load" | "assist" | "timed" | "bodyweight" | "none".
+ */
+function deloadSuggestion(opts) {
+  const cfg = opts.config || DELOAD_CONFIG;
+  const def = opts.program.days[opts.day].exercises[opts.slot];
+  const unit = opts.unit || "lb";
+  const name = opts.name || def.name;
+  const reps = deloadRepsText(def.reps);
+  const rir = deloadRirText(def.rir && def.rir[opts.week - 1], cfg);
+  const src = deloadSource(opts.program, opts.sessions, opts.day, opts.slot, opts.excludeId);
+  if (!src) return { kind: "none", load: null, reps, rir, source: null, text: "Deload: No history yet" };
+
+  const other = src.name && src.name !== name ? ", " + src.name : "";
+  if (def.timed) {
+    const last = src.sets.map((t) => (deloadNum(t.r) ?? "–") + "s").join(", ");
+    return { kind: "timed", load: null, reps: null, rir, source: { sets: src.sets, name: src.name }, text: "Deload: no load change (last: " + last + other + ")" };
+  }
+  const set = deloadSourceSet(src.sets, def.reps);
+  const w = deloadNum(set.w), r = deloadNum(set.r);
+  const source = { load: w, reps: r, name: src.name, at: src.t };
+  const tail = " @ RIR " + rir;
+  if (w == null || w <= 0) {
+    return { kind: "bodyweight", load: null, reps, rir, source, text: "Deload: bodyweight x " + reps + tail + " (last: BW x " + (r ?? "–") + other + ")" };
+  }
+  const type = deloadEquipment(name, opts.assisted, cfg);
+  if (type === "assisted") {
+    const load = deloadRound(w * cfg.assistFactor, "assisted", unit, cfg);
+    return { kind: "assist", load, reps, rir, source, text: "Deload: " + deloadFmt(load) + " " + unit + " assist x " + reps + tail + " (last: " + deloadFmt(w) + " assist x " + (r ?? "–") + other + ")" };
+  }
+  const load = deloadRound(w * cfg.loadFactor, type, unit, cfg);
+  return { kind: "load", load, reps, rir, source, text: "Deload: " + deloadFmt(load) + " " + unit + " x " + reps + tail + " (last: " + deloadFmt(w) + " x " + (r ?? "–") + other + ")" };
+}
+
+if (typeof module !== "undefined") {
+  module.exports = { DELOAD_CONFIG, deloadIsWeek, deloadEquipment, deloadRound, deloadSource, deloadSourceSet, deloadRepsText, deloadRirText, deloadSuggestion };
+}
+
 
 const TECH = {
   "Two Drop Sets (~25% per)": "After reaching failure, reduce the weight by ~25% and go to failure again. Repeat once more, for 3 back-to-back sets.",
@@ -399,10 +539,15 @@ function weekTag(w) {
   if (i.label) return i.label;
   return i.block === 2 ? "Block 2" : "Block 1";
 }
+const DELOAD_BANNER = "Deload week: same exercises, stop 1-3 reps short of failure, no extra sets.";
+function deloadFor(s, x, i) {
+  return deloadSuggestion({ program: P, sessions: live(), week: s.week, day: s.day, slot: i, name: x.name,
+    unit: state.settings.unit, assisted: !!(state.settings.assisted || {})[x.name], excludeId: s.id });
+}
 function weekBlurb(w) {
   const i = weekInfo(w);
   if (i.label === "Intro Week") return "Intro week: stop a few reps shy of failure while you learn the movements and find your weights.";
-  if (i.label === "Deload Week") return "Deload week: RIR targets back off. Keep the weights, ease the effort, recover for Block 2.";
+  if (deloadIsWeek(P, w)) return DELOAD_BANNER;
   if (i.block === 2) return "Block 2 adds a last-set intensity technique on some exercises. Use it only after the final working set.";
   return "Nearly every set goes to failure or 1 rep shy. Beat last week's reps or load.";
 }
@@ -748,7 +893,8 @@ function viewWorkout() {
       '<button type="button" data-act="switchday" data-d="' + d + '" aria-pressed="' + (d === s.day) + '">' + esc(d === arm ? "Tap to confirm" : x.name) + "</button>").join("") + "</span>" +
     (arm != null ? '<span class="' + (lost ? "warn" : "muted") + '">' + (lost ? "Switching to " + esc(dayName(arm)) + " drops " + lost + " logged set" + (lost > 1 ? "s" : "") + " that " + esc(dayName(arm)) + " doesn't include. Tap it again to switch."
       : "Tap " + esc(dayName(arm)) + " again to switch. Sets for shared exercises carry over.") + "</span>" : "") + "</div>";
-  if (weekInfo(w).label) h += '<div class="tech"><b>' + esc(weekTag(w)) + "</b>" + esc(weekBlurb(w)) + "</div>";
+  if (deloadIsWeek(P, w)) h += '<div class="tech banner" role="note"><b>Deload week:</b> same exercises, stop 1-3 reps short of failure, no extra sets.</div>';
+  else if (weekInfo(w).label) h += '<div class="tech"><b>' + esc(weekTag(w)) + "</b>" + esc(weekBlurb(w)) + "</div>";
   h += s.ex.map((x, i) => exCard(s, x, i)).join("");
   h += '<section class="card"><label class="field" for="snotes"><span>Workout notes</span><textarea id="snotes" data-f="snotes" rows="2" placeholder="Energy, sleep, gym was busy…">' + esc(s.notes) + "</textarea></label>" +
     '<div class="grid2"><label class="field" for="sdate"><span>Date</span><input id="sdate" type="date" data-f="sdate" value="' + new Date(s.startedAt - new Date(s.startedAt).getTimezoneOffset() * 60000).toISOString().slice(0, 10) + '"></label>' +
@@ -768,6 +914,7 @@ function exCard(s, x, i) {
   const cur = opts.find((o) => o.name === x.name) || { name: x.name, link: null };
   const complete = x.sets.every((t) => t.done);
   const unit = def.timed ? "sec" : "reps";
+  const dl = deloadIsWeek(P, w) ? deloadFor(s, x, i) : null;
   let h = '<section class="card ex' + (complete ? " complete" : "") + (x.skipped ? " skipped" : "") + '" id="ex-' + i + '"><div class="head">' +
     '<div class="title"><span class="idx">' + (i + 1) + "</span><h3>" + esc(x.name) +
     (x.name !== def.name ? "<small>Swapped for " + esc(def.name) + "</small>" : "") + "</h3>" +
@@ -776,7 +923,14 @@ function exCard(s, x, i) {
     '</span><span class="chip">Rest ' + esc(def.rest) + '</span><span class="chip">Warm-up ' + esc(def.warmup) + "</span>" +
     (def.heavy ? '<span class="chip">Heavy: RIR 0 = no failed rep</span>' : "") + (def.optional ? '<span class="chip">Optional</span>' : "") + "</div>";
   if (tech) h += '<div class="tech"><b>Last set: ' + esc(tech) + "</b>" + esc(TECH[tech] || "") + "</div>";
-  if (last) h += '<div class="hint"><span class="muted">Last time (' + dateStr(last.t) + "): <span class=\"num\">" + esc(setsText(last.sets, def.timed)) + "</span></span>" +
+  if (dl) {
+    h += '<div class="hint"><span class="dl" data-deload="' + dl.kind + '">' + esc(dl.text) + "</span>" +
+      (last ? '<span class="muted">Last time (' + dateStr(last.t) + "): <span class=\"num\">" + esc(setsText(last.sets, def.timed)) + "</span></span>" : "") + "</div>";
+    if (!def.timed && DELOAD_CONFIG.maybeAssisted.test(x.name) && !/assist/i.test(x.name)) {
+      h += '<label class="assistsw" for="as-' + i + '"><input id="as-' + i + '" type="checkbox" data-f="assisted" data-i="' + i + '"' +
+        ((state.settings.assisted || {})[x.name] ? " checked" : "") + "> I log assistance here (assisted machine: more weight is easier)</label>";
+    }
+  } else if (last) h += '<div class="hint"><span class="muted">Last time (' + dateStr(last.t) + "): <span class=\"num\">" + esc(setsText(last.sets, def.timed)) + "</span></span>" +
     (sug ? '<span class="' + (sug.up ? "up" : "") + '">' + (sug.up ? "↑ " : "") + esc(sug.text) + "</span>" : "") + "</div>";
   h += "</div>";
 
@@ -792,11 +946,14 @@ function exCard(s, x, i) {
     const phW = last && last.sets[si] ? fmtW(num(last.sets[si].w)) : sug && sug.load != null ? fmtW(sug.load) : "";
     const phLoad = (sug && sug.up && sug.load != null ? fmtW(sug.load) : phW) || (si > 0 ? x.sets[si - 1].w : "");
     const phR = last && last.sets[si] && num(last.sets[si].r) != null ? String(num(last.sets[si].r)) : def.timed ? "" : String((range(def.reps) || [""])[1] || "");
+    // Deload weeks: the greyed-out hint is the deload target, never written unless you tick the set.
+    const dlLoad = dl && dl.load != null ? fmtW(dl.load) : null;
+    const dlR = dl && dl.reps ? String(range(def.reps)[0]) : null;
     h += '<div class="set' + (t.done ? " done" : "") + '">' +
       '<span class="n">' + (t.pr ? '<span class="pr">PR</span>' : "") + (si + 1) + "</span>" +
-      '<input id="w-' + i + "-" + si + '" type="number" inputmode="decimal" step="any" min="0" aria-label="Set ' + (si + 1) + ' load" data-f="w" data-i="' + i + '" data-s="' + si + '" value="' + esc(t.w) + '" placeholder="' + esc(phLoad) + '">' +
-      '<input id="r-' + i + "-" + si + '" type="number" inputmode="numeric" min="0" aria-label="Set ' + (si + 1) + " " + unit + '" data-f="r" data-i="' + i + '" data-s="' + si + '" value="' + esc(t.r) + '" placeholder="' + esc(phR) + '">' +
-      '<input id="q-' + i + "-" + si + '" type="number" inputmode="numeric" min="0" aria-label="Set ' + (si + 1) + ' reps in reserve" data-f="rir" data-i="' + i + '" data-s="' + si + '" value="' + esc(t.rir) + '" placeholder="' + esc(rir[si] ?? "") + '">' +
+      '<input id="w-' + i + "-" + si + '" type="number" inputmode="decimal" step="any" min="0" aria-label="Set ' + (si + 1) + ' load" data-f="w" data-i="' + i + '" data-s="' + si + '" value="' + esc(t.w) + '" placeholder="' + esc(dlLoad ?? phLoad) + '">' +
+      '<input id="r-' + i + "-" + si + '" type="number" inputmode="numeric" min="0" aria-label="Set ' + (si + 1) + " " + unit + '" data-f="r" data-i="' + i + '" data-s="' + si + '" value="' + esc(t.r) + '" placeholder="' + esc(dlR ?? phR) + '">' +
+      '<input id="q-' + i + "-" + si + '" type="number" inputmode="numeric" min="0" aria-label="Set ' + (si + 1) + ' reps in reserve" data-f="rir" data-i="' + i + '" data-s="' + si + '" value="' + esc(t.rir) + '" placeholder="' + esc(dl ? dl.rir : rir[si] ?? "") + '">' +
       '<button type="button" class="chk" data-act="done" data-i="' + i + '" data-s="' + si + '" aria-pressed="' + !!t.done + '" aria-label="Mark set ' + (si + 1) + ' done">✓</button></div>';
   });
   h += "</div>";
@@ -820,7 +977,8 @@ function warmupHtml(s, i) {
   const key = "wu" + s.day + "-" + i;
   const n = Math.min(4, Math.max(r[0], state.settings[key] ?? r[1]));
   const sug = suggestion(def, x.name, s.id);
-  const work = num(x.sets[0].w) ?? (sug ? sug.load : null);
+  const dl = deloadIsWeek(P, s.week) ? deloadFor(s, x, i) : null;
+  const work = num(x.sets[0].w) ?? (dl ? (dl.kind === "load" ? dl.load : null) : sug ? sug.load : null);
   const barbell = /barbell|squat|rdl/i.test(x.name) && !/machine|pendulum|hack|belt|leg press/i.test(x.name);
   let h = "";
   if (r[1] > r[0]) {
@@ -1137,6 +1295,12 @@ document.addEventListener("change", (ev) => {
     const base = P.days[s.day].exercises[i].name;
     if (el.value === base) delete state.settings.variants[s.day + "-" + i]; else state.settings.variants[s.day + "-" + i] = el.value;
     persistSettings(); persist(s); render();
+  } else if (s && f === "assisted") {
+    const name = s.ex[+el.dataset.i].name;
+    const a = Object.assign({}, state.settings.assisted);
+    if (el.checked) a[name] = true; else delete a[name];
+    state.settings.assisted = a;
+    persistSettings(); render();
   } else if (s && f === "tech") { s.ex[+el.dataset.i].tech = el.checked; persist(s); }
   else if (s && f === "sdate" && el.value) {
     const [y, m, d] = el.value.split("-").map(Number), old = new Date(s.startedAt);
