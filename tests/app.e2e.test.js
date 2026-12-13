@@ -1,0 +1,193 @@
+// Browser tests against the built app in docs/. Run `python3 scripts/build.py` first (npm test does).
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const http = require("http");
+const { execFileSync } = require("child_process");
+const { chromium } = require("playwright");
+const { program, session, deloadHistory, normalHistory, settings } = require("./helpers.js");
+
+const ROOT = path.join(__dirname, "..");
+const NEW = path.join(ROOT, "docs");
+const TYPES = { ".html": "text/html", ".js": "text/javascript", ".json": "application/json", ".webmanifest": "application/manifest+json", ".png": "image/png", ".md": "text/plain" };
+
+// The build currently on main (what's on your phone), for the update and look-alike tests.
+function oldBuild() {
+  try {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "minmax-main-"));
+    fs.cpSync(NEW, dir, { recursive: true });
+    for (const f of ["index.html", "sw.js"]) fs.writeFileSync(path.join(dir, f), execFileSync("git", ["show", "origin/main:docs/" + f], { cwd: ROOT }));
+    return dir;
+  } catch (e) { return null; }
+}
+const OLD = oldBuild();
+
+// Static server whose folder can be swapped, like GitHub Pages after a merge.
+function serve(dir) {
+  const srv = { dir };
+  srv.server = http.createServer((req, res) => {
+    let p = decodeURIComponent(new URL(req.url, "http://x").pathname);
+    if (p.endsWith("/")) p += "index.html";
+    const file = path.join(srv.dir, p);
+    if (!file.startsWith(srv.dir) || !fs.existsSync(file)) { res.writeHead(404); return res.end(); }
+    res.writeHead(200, { "content-type": TYPES[path.extname(file)] || "application/octet-stream", "cache-control": "no-cache" });
+    fs.createReadStream(file).pipe(res);
+  });
+  cleanups.push(async () => { srv.server.closeAllConnections(); srv.server.close(); });
+  return new Promise((ok) => srv.server.listen(0, "127.0.0.1", () => { srv.url = "http://127.0.0.1:" + srv.server.address().port + "/"; ok(srv); }));
+}
+
+let browser;
+test.before(async () => { browser = await chromium.launch(); });
+test.after(async () => { await browser.close(); });
+
+const cleanups = [];
+test.afterEach(async () => { while (cleanups.length) await cleanups.pop()().catch(() => {}); });
+async function open(srv, { sw = false } = {}) {
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, serviceWorkers: sw ? "allow" : "block" });
+  ctx.setDefaultTimeout(8000);
+  cleanups.push(() => ctx.close());
+  await ctx.route(/fonts\.(googleapis|gstatic)\.com/, (r) => r.abort());
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  return { ctx, page, errors };
+}
+async function seed(page, url, sessions) {
+  await page.goto(url);
+  await page.evaluate(([p, d]) => {
+    localStorage.clear();
+    localStorage.setItem("minmax.program", p);
+    localStorage.setItem("minmax.v1", d);
+  }, [JSON.stringify(program), JSON.stringify({ sessions, settings })]);
+  await page.goto(url + "#today");
+  await page.reload();
+}
+const stored = (page) => page.evaluate(() => JSON.parse(localStorage.getItem("minmax.v1")));
+const values = (page) => page.$$eval("#main input, #main textarea", (els) => els.map((e) => [e.id, e.type === "checkbox" ? e.checked : e.value]));
+
+// Start Week 6 Arms/Delts (not done yet in the history) and log part of it, the way you would mid-workout.
+async function logHalfAWorkout(page) {
+  await page.click("[data-tab=program]");
+  await page.click('[data-act=week][data-w="6"]');
+  await page.click('[data-act=start][data-w="6"][data-d="3"]');
+  await page.fill("#w-0-0", "150"); await page.fill("#r-0-0", "9"); await page.fill("#q-0-0", "1");
+  await page.click('#ex-0 [data-act=done][data-s="0"]');
+  await page.fill("#w-0-1", "150"); await page.fill("#r-0-1", "8"); // typed, not ticked yet
+  await page.fill("#note-0", "seat 4");
+  await page.fill("#snotes", "felt good");
+  await page.waitForTimeout(50);
+}
+
+test("an in-progress workout survives a reload and a fresh start of the app", async () => {
+  const srv = await serve(NEW);
+  const { ctx, page, errors } = await open(srv);
+  await seed(page, srv.url, normalHistory());
+  await logHalfAWorkout(page);
+  const before = await stored(page), inputs = await values(page), hash = await page.evaluate(() => location.hash);
+  const live = Object.values(before.sessions).find((s) => s.status === "active");
+  assert.ok(live, "the workout is saved as in progress");
+  assert.deepEqual(live.ex[0].sets.map((t) => [t.w, t.r, t.done]), [["150", "9", true], ["150", "8", false]]);
+  assert.equal(live.ex[0].sets[0].rir, "1");
+
+  await page.reload();
+  assert.deepEqual(await stored(page), before, "storage is identical after a reload");
+  assert.deepEqual(await values(page), inputs, "the screen shows the same numbers after a reload");
+
+  // Re-initialise: close the app and open it again from the home screen.
+  await page.close();
+  const again = await ctx.newPage();
+  await again.goto(srv.url + hash);
+  assert.deepEqual(await stored(again), before, "storage is identical after reopening");
+  assert.deepEqual(await values(again), inputs);
+  await again.goto(srv.url + "#today");
+  assert.match(await again.textContent(".hero"), /In progress · Week 6/);
+  assert.deepEqual(errors, []);
+  await ctx.close(); srv.server.close();
+});
+
+test("an in-progress workout survives the app updating to this version mid-workout", { skip: !OLD && "main build not available" }, async () => {
+  const srv = await serve(OLD);
+  const { ctx, page, errors } = await open(srv, { sw: true });
+  await seed(page, srv.url, normalHistory());
+  await page.evaluate(() => navigator.serviceWorker.ready);
+  await logHalfAWorkout(page);
+  const before = await stored(page), inputs = await values(page);
+  assert.equal(await page.evaluate(() => typeof deloadSuggestion), "undefined", "starts on the old build");
+
+  srv.dir = NEW; // the PR is merged and Pages publishes it
+  let updated = false;
+  for (let i = 0; i < 6 && !updated; i++) {
+    await page.reload();
+    await page.waitForTimeout(300);
+    updated = await page.evaluate(() => typeof deloadSuggestion === "function");
+  }
+  assert.ok(updated, "the new build took over");
+  assert.deepEqual(await stored(page), before, "storage is identical after the update");
+  assert.deepEqual(await values(page), inputs, "the workout on screen is unchanged after the update");
+  assert.deepEqual(errors, []);
+  await ctx.close(); srv.server.close();
+});
+
+test("deload week: banner, a hint on every exercise, nothing filled in", async () => {
+  const srv = await serve(NEW);
+  const { ctx, page, errors } = await open(srv);
+  const history = deloadHistory();
+  await seed(page, srv.url, history);
+  await page.click("[data-tab=program]");
+  await page.click('[data-act=week][data-w="7"]');
+  await page.click('[data-act=start][data-w="7"][data-d="0"]');
+
+  assert.equal((await page.textContent(".tech.banner")).trim(), "Deload week: same exercises, stop 1-3 reps short of failure, no extra sets.");
+  const hints = await page.$$eval("[data-deload]", (els) => els.map((e) => e.textContent));
+  assert.deepEqual(hints, [
+    "Deload: 275 lb x 6-7 @ RIR 2-3 (last: 315 x 6)",
+    "Deload: No history yet",
+    "Deload: 350 lb x 6-7 @ RIR 2-3 (last: 400 x 8)",
+  ]);
+  assert.equal(await page.getAttribute("#w-0-0", "placeholder"), "275");
+  assert.equal(await page.getAttribute("#r-0-0", "placeholder"), "6");
+  assert.equal(await page.getAttribute("#q-0-0", "placeholder"), "2-3");
+  const typed = await page.$$eval(".set input", (els) => els.filter((e) => e.value !== "").length);
+  assert.equal(typed, 0, "no log input is filled in automatically");
+  await page.screenshot({ path: path.join(os.tmpdir(), "minmax-deload-card.png") });
+
+  // The other deload days.
+  for (const [d, want] of [[1, ["Deload: 140 lb x 8-9 @ RIR 2-3 (last: 160 x 10)", "Deload: 115 lb assist x 6-7 @ RIR 2-3 (last: 100 assist x 7)", "Deload: No history yet"]],
+    [2, ["Deload: 225 lb x 6-7 @ RIR 2-3 (last: 255 x 8)", "Deload: 350 lb x 8-10 @ RIR 2-3 (last: 400 x 12)", "Deload: No history yet"]],
+    [3, ["Deload: 35 lb x 6-7 @ RIR 2-3 (last: 40 x 8)", "Deload: no load change (last: 45s, 40s)"]]]) {
+    await page.click('[data-act=switchday][data-d="' + d + '"]');
+    await page.click('[data-act=switchday][data-d="' + d + '"]');
+    assert.deepEqual(await page.$$eval("[data-deload]", (els) => els.map((e) => e.textContent)), want);
+  }
+
+  // Logged history is untouched by looking at deload suggestions.
+  const after = (await stored(page)).sessions;
+  for (const id of Object.keys(history)) assert.deepEqual(after[id], history[id], "session " + id + " unchanged");
+  assert.deepEqual(errors, []);
+  await ctx.close(); srv.server.close();
+});
+
+test("non-deload weeks look exactly the same as the build on main", { skip: !OLD && "main build not available" }, async () => {
+  const history = normalHistory();
+  const active = session(2, 1, [[[150, 9]], [], []], { status: "active", id: "t-active", at: Date.now() - 60000 });
+  const shots = {};
+  for (const [name, dir] of [["old", OLD], ["new", NEW]]) {
+    const srv = await serve(dir);
+    const { ctx, page, errors } = await open(srv);
+    await seed(page, srv.url, { ...history, [active.id]: active });
+    const html = [];
+    const grab = async () => html.push((await page.innerHTML("#main")).replace(/id="elapsed">[^<]*</, 'id="elapsed"><').replace(/Started \d+ min ago/, "Started ago"));
+    await grab(); // Today
+    for (const w of [1, 2, 6, 8, 12]) { await page.goto(srv.url + "#program"); await page.click('[data-act=week][data-w="' + w + '"]'); await grab(); }
+    for (const id of ["t-w1d0", "t-w2d1", "t-w6d2", "t-active"]) { await page.goto(srv.url + "#w-" + id); await grab(); }
+    for (const v of ["history", "progress", "more"]) { await page.goto(srv.url + "#" + v); await grab(); }
+    shots[name] = html;
+    assert.deepEqual(errors, []);
+    await ctx.close(); srv.server.close();
+  }
+  assert.equal(shots.new.length, shots.old.length);
+  shots.new.forEach((h, i) => assert.equal(h, shots.old[i], "screen " + i + " differs"));
+});

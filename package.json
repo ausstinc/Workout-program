@@ -1,0 +1,9 @@
+{
+  "name": "min-max-log",
+  "private": true,
+  "description": "Offline phone workout logger. No npm dependencies; the browser tests use the Playwright install already on the machine.",
+  "scripts": {
+    "build": "python3 scripts/build.py",
+    "test": "python3 scripts/build.py && node --test tests/*.test.js"
+  }
+}
