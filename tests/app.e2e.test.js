@@ -35,6 +35,7 @@ function serve(dir) {
     res.writeHead(200, { "content-type": TYPES[path.extname(file)] || "application/octet-stream", "cache-control": "no-cache" });
     fs.createReadStream(file).pipe(res);
   });
+  cleanups.push(async () => { srv.server.closeAllConnections(); srv.server.close(); });
   return new Promise((ok) => srv.server.listen(0, "127.0.0.1", () => { srv.url = "http://127.0.0.1:" + srv.server.address().port + "/"; ok(srv); }));
 }
 
@@ -42,8 +43,12 @@ let browser;
 test.before(async () => { browser = await chromium.launch(); });
 test.after(async () => { await browser.close(); });
 
+const cleanups = [];
+test.afterEach(async () => { while (cleanups.length) await cleanups.pop()().catch(() => {}); });
 async function open(srv, { sw = false } = {}) {
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, serviceWorkers: sw ? "allow" : "block" });
+  ctx.setDefaultTimeout(8000);
+  cleanups.push(() => ctx.close());
   await ctx.route(/fonts\.(googleapis|gstatic)\.com/, (r) => r.abort());
   const page = await ctx.newPage();
   const errors = [];
@@ -63,11 +68,11 @@ async function seed(page, url, sessions) {
 const stored = (page) => page.evaluate(() => JSON.parse(localStorage.getItem("minmax.v1")));
 const values = (page) => page.$$eval("#main input, #main textarea", (els) => els.map((e) => [e.id, e.type === "checkbox" ? e.checked : e.value]));
 
-// Start Week 2 Upper from Program and log part of it, the way you would mid-workout.
+// Start Week 6 Arms/Delts (not done yet in the history) and log part of it, the way you would mid-workout.
 async function logHalfAWorkout(page) {
   await page.click("[data-tab=program]");
-  await page.click('[data-act=week][data-w="2"]');
-  await page.click('[data-act=start][data-w="2"][data-d="1"]');
+  await page.click('[data-act=week][data-w="6"]');
+  await page.click('[data-act=start][data-w="6"][data-d="3"]');
   await page.fill("#w-0-0", "150"); await page.fill("#r-0-0", "9"); await page.fill("#q-0-0", "1");
   await page.click('#ex-0 [data-act=done][data-s="0"]');
   await page.fill("#w-0-1", "150"); await page.fill("#r-0-1", "8"); // typed, not ticked yet
@@ -85,6 +90,7 @@ test("an in-progress workout survives a reload and a fresh start of the app", as
   const live = Object.values(before.sessions).find((s) => s.status === "active");
   assert.ok(live, "the workout is saved as in progress");
   assert.deepEqual(live.ex[0].sets.map((t) => [t.w, t.r, t.done]), [["150", "9", true], ["150", "8", false]]);
+  assert.equal(live.ex[0].sets[0].rir, "1");
 
   await page.reload();
   assert.deepEqual(await stored(page), before, "storage is identical after a reload");
@@ -97,7 +103,7 @@ test("an in-progress workout survives a reload and a fresh start of the app", as
   assert.deepEqual(await stored(again), before, "storage is identical after reopening");
   assert.deepEqual(await values(again), inputs);
   await again.goto(srv.url + "#today");
-  assert.match(await again.textContent(".hero"), /In progress · Week 2/);
+  assert.match(await again.textContent(".hero"), /In progress · Week 6/);
   assert.deepEqual(errors, []);
   await ctx.close(); srv.server.close();
 });
