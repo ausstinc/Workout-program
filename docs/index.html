@@ -642,10 +642,12 @@ function nextUp() {
 function variantFor(d, i) { return state.settings.variants[d + "-" + i] || P.days[d].exercises[i].name; }
 
 // Every logged appearance of an exercise (by the name actually performed), newest first.
-function historyOf(name, excludeId) {
+// skipDeload leaves out deload-week sessions: their loads are low on purpose.
+function historyOf(name, excludeId, skipDeload) {
   const out = [];
   for (const s of live()) {
     if (s.id === excludeId) continue;
+    if (skipDeload && deloadIsWeek(P, s.week)) continue;
     s.ex.forEach((x, i) => {
       if (x.name !== name) return;
       const sets = x.sets.filter((t) => t.done && (num(t.w) != null || num(t.r) != null));
@@ -664,7 +666,7 @@ function setsText(sets, timed) {
 }
 // Rep-range progression rule from the guide.
 function suggestion(def, name, excludeId) {
-  const last = historyOf(name, excludeId)[0];
+  const last = historyOf(name, excludeId, true)[0];
   if (!last) return null;
   if (def.timed) return { text: "Last: " + setsText(last.sets, true) + ". Add a few seconds.", load: null };
   const rr = range(def.reps), work = last.sets;
@@ -909,7 +911,9 @@ function exCard(s, x, i) {
   const def = P.days[s.day].exercises[i], w = s.week;
   const tech = def.tech[w - 1], rir = def.rir[w - 1];
   const sug = suggestion(def, x.name, s.id);
-  const last = historyOf(x.name, s.id)[0];
+  const last = historyOf(x.name, s.id, true)[0];
+  const newest = historyOf(x.name, s.id)[0];
+  const skipped = last && newest && newest !== last && newest.t > last.t ? " · deload week skipped" : (!last && newest ? "Only deload-week logs so far" : "");
   const opts = [{ name: def.name, link: def.link }].concat(def.subs);
   const cur = opts.find((o) => o.name === x.name) || { name: x.name, link: null };
   const complete = x.sets.every((t) => t.done);
@@ -930,7 +934,8 @@ function exCard(s, x, i) {
       h += '<label class="assistsw" for="as-' + i + '"><input id="as-' + i + '" type="checkbox" data-f="assisted" data-i="' + i + '"' +
         ((state.settings.assisted || {})[x.name] ? " checked" : "") + "> I log assistance here (assisted machine: more weight is easier)</label>";
     }
-  } else if (last) h += '<div class="hint"><span class="muted">Last time (' + dateStr(last.t) + "): <span class=\"num\">" + esc(setsText(last.sets, def.timed)) + "</span></span>" +
+  } else if (!last && skipped) h += '<div class="hint"><span class="muted">' + skipped + "</span></div>";
+  else if (last) h += '<div class="hint"><span class="muted">Last time (' + dateStr(last.t) + "): <span class=\"num\">" + esc(setsText(last.sets, def.timed)) + "</span>" + skipped + "</span>" +
     (sug ? '<span class="' + (sug.up ? "up" : "") + '">' + (sug.up ? "↑ " : "") + esc(sug.text) + "</span>" : "") + "</div>";
   h += "</div>";
 
