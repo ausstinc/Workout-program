@@ -65,6 +65,10 @@ async function seed(page, url, sessions) {
   await page.goto(url + "#today");
   await page.reload();
 }
+// Which build a page is running: the text of its inline scripts.
+const scriptsOf = (html) => [...html.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/g)].map((m) => m[1]).join("\n");
+const NEW_SCRIPTS = scriptsOf(fs.readFileSync(path.join(NEW, "index.html"), "utf8"));
+const onNewBuild = (page) => page.evaluate(() => [...document.scripts].filter((s) => !s.src).map((s) => s.textContent).join("\n")).then((t) => t === NEW_SCRIPTS);
 const stored = (page) => page.evaluate(() => JSON.parse(localStorage.getItem("minmax.v1")));
 const values = (page) => page.$$eval("#main input, #main textarea", (els) => els.map((e) => [e.id, e.type === "checkbox" ? e.checked : e.value]));
 
@@ -115,14 +119,14 @@ test("an in-progress workout survives the app updating to this version mid-worko
   await page.evaluate(() => navigator.serviceWorker.ready);
   await logHalfAWorkout(page);
   const before = await stored(page), inputs = await values(page);
-  assert.equal(await page.evaluate(() => typeof deloadSuggestion), "undefined", "starts on the old build");
+  assert.equal(await onNewBuild(page), false, "starts on the old build");
 
   srv.dir = NEW; // the PR is merged and Pages publishes it
   let updated = false;
   for (let i = 0; i < 6 && !updated; i++) {
     await page.reload();
     await page.waitForTimeout(300);
-    updated = await page.evaluate(() => typeof deloadSuggestion === "function");
+    updated = await onNewBuild(page);
   }
   assert.ok(updated, "the new build took over");
   assert.deepEqual(await stored(page), before, "storage is identical after the update");
@@ -190,4 +194,39 @@ test("non-deload weeks look exactly the same as the build on main", { skip: !OLD
   }
   assert.equal(shots.new.length, shots.old.length);
   shots.new.forEach((h, i) => assert.equal(h, shots.old[i], "screen " + i + " differs"));
+});
+
+test("after the deload week, suggestions use the last normal week, not the deload", async () => {
+  const srv = await serve(NEW);
+  const { ctx, page, errors } = await open(srv);
+  const history = deloadHistory();
+  // Week 7 (deload) done with the lighter loads; the pull-up was only ever logged here.
+  for (const s of [session(7, 0, [[[275, 6], [275, 6]], [[20, 6], [20, 6]], [[350, 7]]]),
+    session(7, 1, [[[140, 9], [140, 8]], [[115, 6], [115, 6]], []])]) history[s.id] = s;
+  await seed(page, srv.url, history);
+  await page.click("[data-tab=program]");
+  await page.click('[data-act=week][data-w="8"]');
+  await page.click('[data-act=start][data-w="8"][data-d="0"]');
+
+  assert.equal(await page.$$eval("[data-deload], .tech.banner", (els) => els.length), 0, "no deload hints in week 8");
+  const hint = (i) => page.textContent("#ex-" + i + " .hint");
+  assert.match(await hint(0), /Last time \([^)]*\): 315×6, 335×4 · deload week skipped/);
+  assert.match(await hint(0), /Same load \(335\)/);
+  assert.equal(await page.getAttribute("#w-0-0", "placeholder"), "315");
+  assert.equal(await page.getAttribute("#w-0-1", "placeholder"), "335");
+  assert.equal(await page.getAttribute("#r-0-0", "placeholder"), "6");
+  assert.equal((await hint(1)).trim(), "Only deload-week logs so far");
+  assert.equal(await page.getAttribute("#w-1-0", "placeholder"), "");
+  // 400 x 8 hit the top of 6-8 last normal week, so the usual rule says go up (from the deload 350 it would be 355).
+  assert.equal(await page.getAttribute("#w-2-0", "placeholder"), "405");
+
+  await page.click('[data-act=switchday][data-d="1"]');
+  await page.click('[data-act=switchday][data-d="1"]');
+  assert.equal(await page.getAttribute("#w-0-0", "placeholder"), "160");
+  assert.equal(await page.getAttribute("#w-1-0", "placeholder"), "100");
+
+  const after = (await stored(page)).sessions;
+  for (const id of Object.keys(history)) assert.deepEqual(after[id], history[id], "session " + id + " unchanged");
+  assert.deepEqual(errors, []);
+  await ctx.close(); srv.server.close();
 });
