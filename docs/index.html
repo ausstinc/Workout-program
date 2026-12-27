@@ -226,6 +226,7 @@ nav.tabs a[aria-current="page"] svg { stroke: var(--sage-strong); }
 .prose p, .prose ul { margin: 0; }
 .prose ul { padding-left: 18px; display: grid; gap: 4px; }
 .toast { position: fixed; left: 50%; top: calc(env(safe-area-inset-top, 0px) + 64px); transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 10px 16px; border-radius: 10px; z-index: 40; font-weight: 600; font-size: 14px; max-width: calc(100% - 32px); }
+.coachbox { width: 100%; font: 12px/1.45 var(--mono); margin-top: 8px; }
 .empty { text-align: center; padding: 28px 12px; color: var(--muted); }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 </style>
@@ -485,6 +486,100 @@ function deloadSuggestion(opts) {
 
 if (typeof module !== "undefined") {
   module.exports = { DELOAD_CONFIG, deloadIsWeek, deloadEquipment, deloadRound, deloadSource, deloadSourceSet, deloadRepsText, deloadRirText, deloadSuggestion };
+}
+
+// Plain-text workout log to paste into an AI coach (e.g. a health app's chat).
+// Pure functions: they only read sessions, never change them.
+// Inlined into the app by scripts/build.py; also loaded by the tests.
+
+const COACH_INTRO = [
+  "Workout log from my Min-Max Program app (Jeff Nippard, 4x/week, 12 weeks).",
+  "RIR = reps in reserve (0 = to failure). \"Plan\" is what the program prescribed for that session.",
+];
+
+function coachNum(v) { return v === "" || v == null || isNaN(+v) ? null : +v; }
+function coachW(w) { return String(Math.round(w * 100) / 100); }
+function coachIsAssisted(name, assisted) { return /assist/i.test(name) || !!(assisted || {})[name]; }
+
+function coachWeekText(program, week) {
+  const n = program.weeks.length, info = program.weeks[week - 1] || {};
+  return "Week " + week + " of " + n + (info.label ? " (" + info.label + ")" : info.block ? " (Block " + info.block + ")" : "");
+}
+
+// One set as text, e.g. "315 lb x 6 @ RIR 1", "100 lb assistance x 8", "bodyweight x 10", "45 s".
+function coachSetText(t, def, name, unit, assisted) {
+  const w = coachNum(t.w), r = coachNum(t.r), q = String(t.rir ?? "").trim();
+  let s;
+  if (def.timed) s = (r != null ? r + " s" : "? s") + (w ? " with " + coachW(w) + " " + unit + " added" : "");
+  else {
+    const load = w == null || w === 0 ? "bodyweight" : coachW(w) + " " + unit + (coachIsAssisted(name, assisted) ? " assistance" : "");
+    s = load + " x " + (r != null ? r : "?");
+  }
+  if (q !== "") s += " @ RIR " + q;
+  if (t.pr) s += " (new best)";
+  return s;
+}
+
+function coachSessionText(program, s, opts = {}) {
+  const unit = opts.unit || "lb", day = program.days[s.day];
+  const dfmt = { weekday: "short", month: "short", day: "numeric", year: "numeric" };
+  if (opts.timeZone) dfmt.timeZone = opts.timeZone;
+  const tfmt = { hour: "numeric", minute: "2-digit" };
+  if (opts.timeZone) tfmt.timeZone = opts.timeZone;
+  const start = new Date(s.startedAt);
+  const lines = [];
+  lines.push("=== " + start.toLocaleDateString(opts.locale, dfmt) + " · " + coachWeekText(program, s.week) + " · " + day.name + " ===");
+
+  let done = 0, planned = 0, vol = 0, prs = 0;
+  s.ex.forEach((x, i) => {
+    if (x.skipped) return;
+    planned += day.exercises[i].sets;
+    x.sets.forEach((t) => {
+      if (!t.done) return;
+      done++;
+      if (t.pr) prs++;
+      if (!day.exercises[i].timed && !coachIsAssisted(x.name, opts.assisted)) vol += (coachNum(t.w) || 0) * (coachNum(t.r) || 0);
+    });
+  });
+  const mins = s.finishedAt ? Math.round((s.finishedAt - s.startedAt) / 60000) : null;
+  const status = s.status === "done" ? "Finished" : "In progress (not finished yet)";
+  lines.push(status + " · started " + start.toLocaleTimeString(opts.locale, tfmt) + (mins != null && mins > 0 ? " · " + mins + " min" : "") +
+    " · " + done + " of " + planned + " sets done" + (vol ? " · volume " + Math.round(vol).toLocaleString("en-US") + " " + unit : "") +
+    (prs ? " · " + prs + " new best" + (prs > 1 ? "s" : "") : ""));
+  if (/deload/i.test((program.weeks[s.week - 1] || {}).label || "")) lines.push("Deload week: loads were reduced on purpose.");
+
+  s.ex.forEach((x, i) => {
+    const def = day.exercises[i];
+    const rir = (def.rir && def.rir[s.week - 1]) || [];
+    const tech = def.tech && def.tech[s.week - 1];
+    let head = (i + 1) + ". " + x.name + (x.name !== def.name ? " (swapped in for " + def.name + ")" : "");
+    if (x.skipped) { lines.push(head + ": skipped"); if (x.note) lines.push("   Note: " + x.note); return; }
+    head += " · plan " + def.sets + " x " + (def.timed ? "max hold" : def.reps) + (rir.length && !def.timed ? " @ RIR " + rir.join("/") : "") + (def.rest ? ", rest " + def.rest : "");
+    lines.push(head);
+    if (coachIsAssisted(x.name, opts.assisted) && !def.timed) lines.push("   (assisted: the load is help from the machine, so lower is harder)");
+    x.sets.forEach((t, k) => {
+      const typed = coachNum(t.w) != null || coachNum(t.r) != null;
+      if (t.done) lines.push("   Set " + (k + 1) + ": " + coachSetText(t, def, x.name, unit, opts.assisted));
+      else if (typed) lines.push("   Set " + (k + 1) + ": " + coachSetText(t, def, x.name, unit, opts.assisted) + " (entered, not marked done)");
+      else lines.push("   Set " + (k + 1) + ": not done");
+    });
+    if (tech) lines.push("   Last-set technique: " + tech + (x.tech ? " (done)" : " (not marked done)"));
+    if (x.note) lines.push("   Note: " + x.note);
+  });
+  if (s.notes) lines.push("Workout notes: " + s.notes);
+  return lines.join("\n");
+}
+
+// sessions: list of stored sessions; returns the whole paste, oldest first.
+function coachText(program, sessions, opts = {}) {
+  const list = sessions.filter((s) => s && !s.deleted).slice().sort((a, b) => a.startedAt - b.startedAt);
+  const intro = COACH_INTRO.concat(["Units: " + (opts.unit || "lb") + "."]);
+  if (!list.length) return intro.concat(["", "No workouts in this range."]).join("\n");
+  return intro.concat([""], list.map((s) => coachSessionText(program, s, opts)).join("\n\n")).join("\n");
+}
+
+if (typeof module !== "undefined") {
+  module.exports = { coachText, coachSessionText, coachSetText, coachWeekText };
 }
 
 
@@ -911,6 +1006,10 @@ function viewWorkout() {
   h += '<section class="card"><label class="field" for="snotes"><span>Workout notes</span><textarea id="snotes" data-f="snotes" rows="2" placeholder="Energy, sleep, gym was busy…">' + esc(s.notes) + "</textarea></label>" +
     '<div class="grid2"><label class="field" for="sdate"><span>Date</span><input id="sdate" type="date" data-f="sdate" value="' + new Date(s.startedAt - new Date(s.startedAt).getTimezoneOffset() * 60000).toISOString().slice(0, 10) + '"></label>' +
     '<div class="field"><span>&nbsp;</span><button class="btn danger" data-act="del" data-id="' + s.id + '">Delete workout</button></div></div></section>';
+  h += '<section class="card"><div class="eyebrow">Share with your coach</div>' +
+    '<p class="small muted" style="margin:4px 0 8px">Copies every set, RIR, note and swap from this workout as plain text to paste into your AI coach.</p>' +
+    '<button class="btn block" data-act="coach" data-r="open">Copy this workout for my coach</button>' +
+    '<textarea id="coachbox" class="coachbox" rows="8" readonly hidden aria-label="Text copied for your coach"></textarea></section>';
   h += s.status === "active"
     ? '<button class="btn primary block" data-act="finish">Finish workout</button>'
     : '<button class="btn dark block" data-act="go" data-v="history">Back to history</button>';
@@ -1016,6 +1115,11 @@ function viewHistory() {
   const done = doneSessions();
   if (!done.length) return '<div><h1 class="view">History</h1></div><section class="card empty">Finished workouts show up here with sets, volume and PRs. Start one from Today.</section>';
   let h = '<div><h1 class="view">History</h1><p class="sub">' + done.length + " workouts logged</p></div>";
+  h += '<section class="card"><div class="eyebrow">Copy for my coach</div>' +
+    '<p class="small muted" style="margin:4px 0 8px">Plain text with every set, RIR and note, ready to paste into your AI coach.</p>' +
+    '<div class="row"><button class="btn sm" data-act="coach" data-r="last">Last workout</button><button class="btn sm" data-act="coach" data-r="7d">Last 7 days</button>' +
+    '<button class="btn sm" data-act="coach" data-r="week">This program week</button><button class="btn sm" data-act="coach" data-r="all">Everything</button></div>' +
+    '<textarea id="coachbox" class="coachbox" rows="8" readonly hidden aria-label="Text copied for your coach"></textarea></section>';
   const groups = {};
   done.forEach((s) => { const k = dateStr(s.finishedAt || s.startedAt, { month: "long", year: "numeric" }); (groups[k] = groups[k] || []).push(s); });
   for (const [k, list] of Object.entries(groups)) h += '<h2 class="sec">' + esc(k) + '</h2><section class="card"><div class="list">' + list.map(sessionRow).join("") + "</div></section>";
@@ -1213,6 +1317,26 @@ async function offerFile(filename, data) {
   if (box) { box.hidden = false; box.value = data; box.select(); }
   try { await navigator.clipboard.writeText(data); toast("Copied to clipboard"); } catch (e) {}
 }
+// Read-only: builds text from the log and copies it. Nothing is saved.
+function coachSessions(range) {
+  const all = live().filter((s) => s.ex.some((x) => x.skipped || x.sets.some((t) => t.done)) || s.notes || s.status === "active");
+  if (range === "open") return [state.sessions[state.open]].filter(Boolean);
+  if (range === "last") { const d = doneSessions()[0]; return d ? [d] : []; }
+  if (range === "7d") return all.filter((s) => s.startedAt >= Date.now() - 7 * 864e5);
+  if (range === "week") {
+    const cur = (activeSession() || doneSessions()[0] || {}).week;
+    return all.filter((s) => s.week === cur);
+  }
+  return all;
+}
+async function copyForCoach(range) {
+  const text = coachText(P, coachSessions(range), { unit: state.settings.unit, assisted: state.settings.assisted });
+  const box = $("#coachbox");
+  if (box) { box.hidden = false; box.value = text; }
+  try { await navigator.clipboard.writeText(text); toast("Copied. Paste it into your coach."); return; } catch (e) {}
+  if (box) { box.focus(); box.select(); }
+  toast("Select the text below and copy it.");
+}
 function importData(text) {
   const j = JSON.parse(text);
   const incoming = j.sessions || {};
@@ -1262,6 +1386,7 @@ document.addEventListener("click", (ev) => {
   else if (act === "t-sub" && state.timer) { state.timer.end -= 15000; saveTimer(); drawTimer(); }
   else if (act === "t-stop") stopTimer();
   else if (act === "export-json") offerFile("min-max-backup-" + new Date().toISOString().slice(0, 10) + ".json", JSON.stringify({ app: "min-max-log", version: 1, exportedAt: new Date().toISOString(), settings: state.settings, sessions: state.sessions }, null, 1));
+  else if (act === "coach") copyForCoach(b.dataset.r);
   else if (act === "export-csv") offerFile("min-max-sets-" + new Date().toISOString().slice(0, 10) + ".csv", csv());
 });
 

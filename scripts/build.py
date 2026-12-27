@@ -19,6 +19,7 @@ PRIVATE = ROOT / "private"
 template = (ROOT / "src/app.template.html").read_text()
 parser = (ROOT / "src/parse-sheet.js").read_text()
 deload = (ROOT / "src/deload.js").read_text()
+coach = (ROOT / "src/coach.js").read_text()
 program_file = ROOT / "src/program.json"
 program = json.dumps(json.loads(program_file.read_text()), ensure_ascii=False, separators=(",", ":")) if program_file.exists() else None
 
@@ -27,6 +28,7 @@ def body(program_js, pwa_head=""):
     return (template.replace("__PROGRAM__", program_js)
             .replace("/*PARSER*/", parser if pwa_head else "")
             .replace("/*DELOAD*/", deload)
+            .replace("/*COACH*/", coach)
             .replace("<!--PWA-HEAD-->", pwa_head))
 
 
