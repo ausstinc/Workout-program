@@ -183,7 +183,11 @@ test("non-deload weeks look exactly the same as the build on main", { skip: !OLD
     const { ctx, page, errors } = await open(srv);
     await seed(page, srv.url, { ...history, [active.id]: active });
     const html = [];
-    const grab = async () => html.push((await page.innerHTML("#main")).replace(/id="elapsed">[^<]*</, 'id="elapsed"><').replace(/Started \d+ min ago/, "Started ago"));
+    const grab = async () => html.push((await page.innerHTML("#main")).replace(/id="elapsed">[^<]*</, 'id="elapsed"><').replace(/Started \d+ min ago/, "Started ago")
+      // The assistance checkbox now shows on pull-up and dip cards in every week; nothing else may differ.
+      .replace(/<label class="assistsw"[\s\S]*?<\/label>/g, "")
+      // Assisted exercises now progress by dropping assistance (tested separately below).
+      .replace(/<section class="card ex[^"]*" id="ex-\d+"><div class="head"><div class="title"><span class="idx">\d+<\/span><h3>Assisted[\s\S]*?<\/section>/g, ""));
     await grab(); // Today
     for (const w of [1, 2, 6, 8, 12]) { await page.goto(srv.url + "#program"); await page.click('[data-act=week][data-w="' + w + '"]'); await grab(); }
     for (const id of ["t-w1d0", "t-w2d1", "t-w6d2", "t-active"]) { await page.goto(srv.url + "#w-" + id); await grab(); }
@@ -224,6 +228,41 @@ test("after the deload week, suggestions use the last normal week, not the deloa
   await page.click('[data-act=switchday][data-d="1"]');
   assert.equal(await page.getAttribute("#w-0-0", "placeholder"), "160");
   assert.equal(await page.getAttribute("#w-1-0", "placeholder"), "100");
+
+  const after = (await stored(page)).sessions;
+  for (const id of Object.keys(history)) assert.deepEqual(after[id], history[id], "session " + id + " unchanged");
+  assert.deepEqual(errors, []);
+  await ctx.close(); srv.server.close();
+});
+
+test("assisted exercises progress by taking assistance away in normal weeks", async () => {
+  const srv = await serve(NEW);
+  const { ctx, page, errors } = await open(srv);
+  const history = deloadHistory(); // week 6 Upper: Assisted Pull-Up 100 x 7, 100 x 6
+  const fb = session(6, 0, [[[315, 6], [335, 4]], [[150, 8], [150, 8]], [[400, 8]]]); // Pull-Up 150 x 8 on both sets
+  history[fb.id] = fb;
+  await seed(page, srv.url, history);
+  await page.click("[data-tab=program]");
+  await page.click('[data-act=week][data-w="8"]');
+  await page.click('[data-act=start][data-w="8"][data-d="0"]');
+  const hint = (i) => page.textContent("#ex-" + i + " .hint");
+
+  // Plain "Pull-Up": treated as added weight until you say it's assistance.
+  assert.equal(await page.isChecked("#as-1"), false, "the assistance switch shows in a normal week");
+  assert.match(await hint(1), /Go up to 155 lb/);
+  assert.equal(await page.getAttribute("#w-1-0", "placeholder"), "155");
+  await page.check("#as-1");
+  assert.match(await hint(1), /Drop the assistance to 145 lb\. If that drops you under 6 reps, stay at 150/);
+  assert.equal(await page.getAttribute("#w-1-0", "placeholder"), "145");
+  assert.deepEqual((await stored(page)).settings.assisted, { "Pull-Up (Wide Grip)": true });
+
+  // "Assisted Pull-Up" is assisted by name; 7 and 6 reps didn't reach the top of 6-8, so keep the assistance.
+  await page.click('[data-act=switchday][data-d="1"]');
+  await page.click('[data-act=switchday][data-d="1"]');
+  assert.equal(await page.$("#as-1"), null, "no switch needed when the name says assisted");
+  assert.match(await hint(1), /Same assistance \(100 lb\), beat your reps\./);
+  assert.equal(await page.getAttribute("#w-1-0", "placeholder"), "100");
+  assert.match(await hint(0), /Go up to 165 lb|Same load \(160\)/, "normal exercises unchanged");
 
   const after = (await stored(page)).sessions;
   for (const id of Object.keys(history)) assert.deepEqual(after[id], history[id], "session " + id + " unchanged");
