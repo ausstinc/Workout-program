@@ -59,7 +59,7 @@ head = ("<link rel=\"manifest\" href=\"manifest.webmanifest\">\n"
         "<meta name=\"apple-mobile-web-app-title\" content=\"Min-Max\">\n"
         "<meta name=\"apple-mobile-web-app-status-bar-style\" content=\"default\">\n")
 pwa_scripts = ("<script src=\"vendor/xlsx.full.min.js\" defer></script>\n"
-               "<script>if (\"serviceWorker\" in navigator) addEventListener(\"load\", () => navigator.serviceWorker.register(\"sw.js\").catch(() => {}));</script>\n")
+               "<script>\n" + (ROOT / "src/pwa-update.js").read_text() + "</script>\n")
 html = page(head, body("null", pwa_scripts))
 (PWA / "index.html").write_text(html)
 (PWA / "manifest.webmanifest").write_text(json.dumps({

@@ -315,3 +315,55 @@ test("copy for my coach: one workout or a range, as plain text, nothing saved", 
   assert.deepEqual(errors, []);
   await ctx.close(); srv.server.close();
 });
+
+// A copy of this build with a new version number, like the next update after this one.
+function nextBuild() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "minmax-next-"));
+  fs.cpSync(NEW, dir, { recursive: true });
+  const sw = path.join(dir, "sw.js");
+  fs.writeFileSync(sw, fs.readFileSync(sw, "utf8").replace(/const CACHE = "minmax-[^"]+"/, 'const CACHE = "minmax-next"'));
+  const idx = path.join(dir, "index.html");
+  fs.writeFileSync(idx, fs.readFileSync(idx, "utf8").replace("</body>", '<div id="next-build" hidden></div></body>'));
+  return dir;
+}
+
+test("an update shows a Reload prompt, and reloading keeps the workout in progress", async () => {
+  const srv = await serve(NEW);
+  const { page, errors } = await open(srv, { sw: true });
+  await seed(page, srv.url, normalHistory());
+  await page.evaluate(() => navigator.serviceWorker.ready);
+  await page.reload(); // now running under the service worker, like the installed app
+  assert.ok(await page.evaluate(() => !!navigator.serviceWorker.controller));
+  assert.equal(await page.$(".updbar"), null, "no prompt on the first install");
+  await logHalfAWorkout(page);
+  const before = await stored(page), inputs = await values(page);
+
+  srv.dir = nextBuild(); // the next update is published
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange"))); // you switch back to the app
+  await page.waitForSelector(".updbar", { timeout: 15000 });
+  assert.match(await page.textContent(".updbar"), /A new version of the app is ready\. Your workouts are kept\./);
+  assert.deepEqual(await stored(page), before, "nothing changes until you tap Reload");
+  assert.deepEqual(await values(page), inputs);
+
+  await page.click('[data-upd="reload"]');
+  await page.waitForSelector("#next-build", { state: "attached" });
+  assert.equal(await page.$(".updbar"), null);
+  assert.deepEqual(await stored(page), before, "storage is identical after updating");
+  assert.deepEqual(await values(page), inputs, "the workout on screen is the same after updating");
+  assert.deepEqual(errors, []);
+});
+
+test("Later hides the update prompt without reloading", async () => {
+  const srv = await serve(NEW);
+  const { page } = await open(srv, { sw: true });
+  await seed(page, srv.url, normalHistory());
+  await page.evaluate(() => navigator.serviceWorker.ready);
+  await page.reload();
+  srv.dir = nextBuild();
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await page.waitForSelector(".updbar", { timeout: 15000 });
+  await page.evaluate(() => { window.__stay = 1; });
+  await page.click('[data-upd="later"]');
+  assert.equal(await page.$(".updbar"), null);
+  assert.equal(await page.evaluate(() => window.__stay), 1, "the page was not reloaded");
+});

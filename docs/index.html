@@ -227,6 +227,9 @@ nav.tabs a[aria-current="page"] svg { stroke: var(--sage-strong); }
 .prose ul { padding-left: 18px; display: grid; gap: 4px; }
 .toast { position: fixed; left: 50%; top: calc(env(safe-area-inset-top, 0px) + 64px); transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 10px 16px; border-radius: 10px; z-index: 40; font-weight: 600; font-size: 14px; max-width: calc(100% - 32px); }
 .coachbox { width: 100%; font: 12px/1.45 var(--mono); margin-top: 8px; }
+.updbar { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(env(safe-area-inset-bottom, 0px) + 76px); z-index: 45; width: min(560px, calc(100% - 32px)); display: flex; flex-wrap: wrap; align-items: center; gap: 8px; background: var(--ink); color: var(--bg); padding: 10px 12px; border-radius: 12px; font-size: 14px; font-weight: 600; box-shadow: 0 6px 24px rgba(0,0,0,.18); }
+.updbar span { flex: 1 1 180px; }
+.updbar .btn.ghost { color: var(--bg); }
 .empty { text-align: center; padding: 28px 12px; color: var(--muted); }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 </style>
@@ -258,7 +261,37 @@ nav.tabs a[aria-current="page"] svg { stroke: var(--sage-strong); }
 </div></nav>
 
 <script src="vendor/xlsx.full.min.js" defer></script>
-<script>if ("serviceWorker" in navigator) addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(() => {}));</script>
+<script>
+// Phone app only: register the offline cache and tell you when an update has downloaded.
+// Reloading is always your choice; every set is already saved on the phone as you type it.
+(function () {
+  if (!("serviceWorker" in navigator)) return;
+  const hadController = !!navigator.serviceWorker.controller; // false on the very first install
+  let shown = false;
+  function showUpdate() {
+    if (shown || !hadController) return;
+    shown = true;
+    const bar = document.createElement("div");
+    bar.className = "updbar";
+    bar.setAttribute("role", "status");
+    bar.innerHTML = '<span>A new version of the app is ready. Your workouts are kept.</span>' +
+      '<button type="button" class="btn sm primary" data-upd="reload">Reload</button>' +
+      '<button type="button" class="btn sm ghost" data-upd="later">Later</button>';
+    bar.querySelector('[data-upd="reload"]').addEventListener("click", () => location.reload());
+    bar.querySelector('[data-upd="later"]').addEventListener("click", () => bar.remove());
+    document.body.appendChild(bar);
+  }
+  navigator.serviceWorker.addEventListener("controllerchange", showUpdate);
+  addEventListener("load", () => {
+    navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).then((reg) => {
+      const check = () => reg.update().catch(() => {});
+      // A home-screen app often resumes instead of reloading, so look for updates whenever it comes back.
+      document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") check(); });
+      setInterval(check, 30 * 60e3);
+    }).catch(() => {});
+  });
+})();
+</script>
 
 <script>
 "use strict";

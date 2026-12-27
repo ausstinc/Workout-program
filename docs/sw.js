@@ -1,10 +1,11 @@
 // Offline support: serve the app from the cache, refresh the cache in the background.
-const CACHE = "minmax-2a893d150c";
+const CACHE = "minmax-1b1194d0ca";
 const SHELL = ["./", "./index.html", "./manifest.webmanifest", "./vendor/xlsx.full.min.js",
   "./icons/icon-180.png", "./icons/icon-192.png", "./icons/icon-512.png"];
 
+// "reload" skips the browser's HTTP cache, so a new version never installs yesterday's files.
 self.addEventListener("install", (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: "reload" })))).then(() => self.skipWaiting()));
 });
 self.addEventListener("activate", (e) => {
   e.waitUntil(caches.keys()
