@@ -301,6 +301,8 @@ function weekTag(w) {
   return i.block === 2 ? "Block 2" : "Block 1";
 }
 const DELOAD_BANNER = "Deload week: same exercises, stop 1-3 reps short of failure, no extra sets.";
+// Assisted exercises: the logged number is help from the machine, so a lower number is harder.
+const isAssisted = (name) => /assist/i.test(name) || !!(state.settings.assisted || {})[name];
 function deloadFor(s, x, i) {
   return deloadSuggestion({ program: P, sessions: live(), week: s.week, day: s.day, slot: i, name: x.name,
     unit: state.settings.unit, assisted: !!(state.settings.assisted || {})[x.name], excludeId: s.id });
@@ -432,8 +434,16 @@ function suggestion(def, name, excludeId) {
   if (def.timed) return { text: "Last: " + setsText(last.sets, true) + ". Add a few seconds.", load: null };
   const rr = range(def.reps), work = last.sets;
   const loads = work.map((t) => num(t.w)).filter((v) => v != null);
-  const top = loads.length ? Math.max(...loads) : null;
   const allTop = rr && work.length >= def.sets && work.every((t) => (num(t.r) || 0) >= rr[1]);
+  if (isAssisted(name) && loads.length) {
+    // Progress by taking help away, starting from the set with the least help.
+    const least = Math.min(...loads), u = state.settings.unit;
+    const next = Math.max(0, least - state.settings.inc);
+    if (allTop) return { up: true, load: next, text: "Hit " + rr[1] + "+ on every set. Drop the assistance to " + fmtW(next) + " " + u + "." +
+      (next > 0 ? " If that drops you under " + rr[0] + " reps, stay at " + fmtW(least) + " and aim for " + rr[0] + "–" + (rr[1] + 2) + "." : " That's your own bodyweight: no assistance.") };
+    return { up: false, load: least, text: "Same assistance (" + fmtW(least) + " " + u + "), beat your reps." };
+  }
+  const top = loads.length ? Math.max(...loads) : null;
   if (allTop && top != null) {
     const next = top + state.settings.inc;
     return { up: true, load: next, text: "Hit " + rr[1] + "+ on every set. Go up to " + fmtW(next) + " " + state.settings.unit + ". If that drops you under " + rr[0] + " reps, stay at " + fmtW(top) + " and aim for " + rr[0] + "–" + (rr[1] + 2) + "." };
@@ -691,13 +701,13 @@ function exCard(s, x, i) {
   if (dl) {
     h += '<div class="hint"><span class="dl" data-deload="' + dl.kind + '">' + esc(dl.text) + "</span>" +
       (last ? '<span class="muted">Last time (' + dateStr(last.t) + "): <span class=\"num\">" + esc(setsText(last.sets, def.timed)) + "</span></span>" : "") + "</div>";
-    if (!def.timed && DELOAD_CONFIG.maybeAssisted.test(x.name) && !/assist/i.test(x.name)) {
-      h += '<label class="assistsw" for="as-' + i + '"><input id="as-' + i + '" type="checkbox" data-f="assisted" data-i="' + i + '"' +
-        ((state.settings.assisted || {})[x.name] ? " checked" : "") + "> I log assistance here (assisted machine: more weight is easier)</label>";
-    }
   } else if (!last && skipped) h += '<div class="hint"><span class="muted">' + skipped + "</span></div>";
   else if (last) h += '<div class="hint"><span class="muted">Last time (' + dateStr(last.t) + "): <span class=\"num\">" + esc(setsText(last.sets, def.timed)) + "</span>" + skipped + "</span>" +
     (sug ? '<span class="' + (sug.up ? "up" : "") + '">' + (sug.up ? "↑ " : "") + esc(sug.text) + "</span>" : "") + "</div>";
+  if (!def.timed && DELOAD_CONFIG.maybeAssisted.test(x.name) && !/assist/i.test(x.name)) {
+    h += '<label class="assistsw" for="as-' + i + '"><input id="as-' + i + '" type="checkbox" data-f="assisted" data-i="' + i + '"' +
+      ((state.settings.assisted || {})[x.name] ? " checked" : "") + "> I log assistance here (assisted machine: more weight is easier)</label>";
+  }
   h += "</div>";
 
   h += "<details><summary>Coaching cues</summary><div><p style=\"margin:0\">" + esc(def.notes) + "</p></div></details>";
