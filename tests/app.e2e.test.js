@@ -70,7 +70,7 @@ const scriptsOf = (html) => [...html.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\
 const NEW_SCRIPTS = scriptsOf(fs.readFileSync(path.join(NEW, "index.html"), "utf8"));
 const onNewBuild = (page) => page.evaluate(() => [...document.scripts].filter((s) => !s.src).map((s) => s.textContent).join("\n")).then((t) => t === NEW_SCRIPTS);
 const stored = (page) => page.evaluate(() => JSON.parse(localStorage.getItem("minmax.v1")));
-const values = (page) => page.$$eval("#main input, #main textarea", (els) => els.map((e) => [e.id, e.type === "checkbox" ? e.checked : e.value]));
+const values = (page) => page.$$eval("#main input, #main textarea:not(#coachbox)", (els) => els.map((e) => [e.id, e.type === "checkbox" ? e.checked : e.value]));
 
 // Start Week 6 Arms/Delts (not done yet in the history) and log part of it, the way you would mid-workout.
 async function logHalfAWorkout(page) {
@@ -186,6 +186,8 @@ test("non-deload weeks look exactly the same as the build on main", { skip: !OLD
     const grab = async () => html.push((await page.innerHTML("#main")).replace(/id="elapsed">[^<]*</, 'id="elapsed"><').replace(/Started \d+ min ago/, "Started ago")
       // The assistance checkbox now shows on pull-up and dip cards in every week; nothing else may differ.
       .replace(/<label class="assistsw"[\s\S]*?<\/label>/g, "")
+      // The new "Copy for my coach" card on workout and History screens (tested separately).
+      .replace(/<section class="card"><div class="eyebrow">(Share with your coach|Copy for my coach)<\/div>[\s\S]*?<\/section>/g, "")
       // Assisted exercises now progress by dropping assistance (tested separately below).
       .replace(/<section class="card ex[^"]*" id="ex-\d+"><div class="head"><div class="title"><span class="idx">\d+<\/span><h3>Assisted[\s\S]*?<\/section>/g, ""));
     await grab(); // Today
@@ -266,6 +268,50 @@ test("assisted exercises progress by taking assistance away in normal weeks", as
 
   const after = (await stored(page)).sessions;
   for (const id of Object.keys(history)) assert.deepEqual(after[id], history[id], "session " + id + " unchanged");
+  assert.deepEqual(errors, []);
+  await ctx.close(); srv.server.close();
+});
+
+test("copy for my coach: one workout or a range, as plain text, nothing saved", async () => {
+  const srv = await serve(NEW);
+  const { ctx, page, errors } = await open(srv);
+  await ctx.grantPermissions(["clipboard-read", "clipboard-write"], { origin: srv.url.slice(0, -1) });
+  const history = deloadHistory();
+  history["t-w6d0"].ex[0].note = "belt on set 2";
+  history["t-w6d0"].notes = "slept 6h";
+  await seed(page, srv.url, history);
+  const before = await stored(page);
+
+  // From a workout screen.
+  await page.goto(srv.url + "#w-t-w6d0");
+  await page.click("[data-act=coach][data-r=open]");
+  await page.waitForFunction(() => !document.querySelector("#coachbox").hidden);
+  const one = await page.evaluate(() => navigator.clipboard.readText());
+  assert.equal(await page.inputValue("#coachbox"), one, "the same text is shown on screen");
+  assert.match(one, /^Workout log from my Min-Max Program app/);
+  assert.equal(one.split("\n").filter((l) => l.startsWith("===")).length, 1);
+  assert.match(one, /Week 6 of 12 \(Block 1\) · Full Body ===/);
+  assert.match(one, /1\. Squat \(Your Choice\) · plan 2 x 6-8 @ RIR 1\/0, rest 2-3 min\n   Set 1: 315 lb x 6\n   Set 2: 335 lb x 4\n   Note: belt on set 2/);
+  assert.match(one, /2\. Pull-Up \(Wide Grip\)[^\n]*\n   Set 1: not done/);
+  assert.match(one, /Workout notes: slept 6h/);
+
+  // From History: everything, oldest first.
+  await page.goto(srv.url + "#history");
+  await page.click("[data-act=coach][data-r=all]");
+  await page.waitForFunction(() => !document.querySelector("#coachbox").hidden);
+  const all = await page.evaluate(() => navigator.clipboard.readText());
+  const heads = all.split("\n").filter((l) => l.startsWith("==="));
+  assert.equal(heads.length, 5);
+  assert.match(heads[0], /Week 5 of 12/);
+  assert.match(heads[4], /Week 6 of 12 \(Block 1\) · Arms\/Delts/);
+  assert.match(all, /Set 1: 100 lb assistance x 7/);
+  assert.match(all, /Set 1: 45 s/);
+
+  await page.click("[data-act=coach][data-r=last]");
+  await page.waitForFunction(() => document.querySelector("#coachbox").value.includes("Arms/Delts"));
+  assert.equal((await page.inputValue("#coachbox")).split("\n").filter((l) => l.startsWith("===")).length, 1);
+
+  assert.deepEqual(await stored(page), before, "copying never changes stored data");
   assert.deepEqual(errors, []);
   await ctx.close(); srv.server.close();
 });
