@@ -621,12 +621,18 @@ function viewToday() {
   return h;
 }
 
+// Shown length of a finished workout, with the long-workout fix applied (stored times never change).
+function durText(s) {
+  const d = workoutDuration(s, state.settings.longFix);
+  if (!d) return "";
+  return dur(d.mins * 60000) + (d.adjusted ? ' <span class="muted" title="Logged ' + dur(d.rawMins * 60000) + '">(adjusted from ' + dur(d.rawMins * 60000) + ")</span>" : "");
+}
 function sessionRow(s) {
   const st = sessionStats(s);
   return '<button data-act="open" data-id="' + s.id + '" class="exline rowbtn">' +
     "<span><b>" + esc(dayName(s.day)) + '</b> <span class="muted">· Week ' + s.week + "</span></span>" +
     '<span class="small muted">' + dateStr(s.finishedAt || s.startedAt, { weekday: "short", month: "short", day: "numeric" }) + "</span>" +
-    '<span class="meta">' + st.sets + " sets · " + Math.round(st.vol).toLocaleString() + " " + state.settings.unit + " volume" + (s.finishedAt ? " · " + dur(st.time) : "") +
+    '<span class="meta">' + st.sets + " sets · " + Math.round(st.vol).toLocaleString() + " " + state.settings.unit + " volume" + (s.finishedAt ? " · " + durText(s) : "") +
     (st.prs ? ' · <span class="chip pr">' + st.prs + " PR</span>" : "") + "</span></button>";
 }
 
@@ -845,6 +851,13 @@ function chart(pts) {
     '<text x="' + L + '" y="' + (H - 6) + '">' + dateStr(pts[0].t) + '</text><text x="' + (W - R) + '" y="' + (H - 6) + '" text-anchor="end">' + dateStr(pts[pts.length - 1].t) + "</text></svg>";
 }
 
+function longFixFields() {
+  const f = Object.assign({}, LONG_WORKOUT, state.settings.longFix || {});
+  const over = Math.round(f.suggestedMins * f.factor);
+  return '<label class="field" for="st-long"><span>Workouts over ' + over + " min (forgot to tap Finish)</span>" +
+    '<select id="st-long" data-f="longOn"><option value="1"' + (f.on !== false ? " selected" : "") + ">Count as " + f.baselineMins + ' min</option><option value="0"' + (f.on === false ? " selected" : "") + ">Show the real time</option></select></label>" +
+    '<label class="field" for="st-sugg"><span>Suggested workout length (min)</span><input id="st-sugg" type="number" inputmode="numeric" min="10" data-f="longMins" value="' + f.suggestedMins + '"></label>';
+}
 function viewMore() {
   const s = state.settings;
   const sel = (id, f, val, opts) => '<select id="' + id + '" data-f="' + f + '">' + opts.map(([v, l]) => '<option value="' + v + '"' + (String(val) === String(v) ? " selected" : "") + ">" + l + "</option>").join("") + "</select>";
@@ -865,7 +878,8 @@ function viewMore() {
     '<label class="field" for="st-round"><span>Round warm-ups to</span><input id="st-round" type="number" inputmode="decimal" step="any" data-f="round" value="' + s.round + '"></label>' +
     '<label class="field" for="st-bar"><span>Barbell weight</span><input id="st-bar" type="number" inputmode="decimal" step="any" data-f="bar" value="' + s.bar + '"></label>' +
     '<label class="field" for="st-rest"><span>Rest timer starts at</span>' + sel("st-rest", "restAt", s.restAt, [["low", "Low end (e.g. 2 of 2–3 min)"], ["high", "High end (e.g. 3 of 2–3 min)"]]) + "</label>" +
-    '<label class="field" for="st-sound"><span>Timer alert</span>' + sel("st-sound", "sound", s.sound ? "1" : "0", [["1", "Beep + vibrate"], ["0", "Silent"]]) + "</label></div></section>" +
+    '<label class="field" for="st-sound"><span>Timer alert</span>' + sel("st-sound", "sound", s.sound ? "1" : "0", [["1", "Beep + vibrate"], ["0", "Silent"]]) + "</label>" +
+    longFixFields() + "</div></section>" +
     '<h2 class="sec">Your data</h2><section class="card prose"><p id="syncinfo">' + (db ? "Workouts sync to this page's private storage, so they follow you to any device where you open this link." : "Workouts are saved on this phone only. Nothing is uploaded. Export a backup now and then (Save to Files or iCloud Drive) so a lost or replaced phone doesn't take your log with it.") + "</p>" +
     '<div class="row"><button class="btn" data-act="export-json">Export backup (JSON)</button><button class="btn" data-act="export-csv">Export sets (CSV)</button></div>' +
     '<label class="field" for="imp"><span>Restore a backup</span><input id="imp" type="file" accept=".json,application/json" data-f="import"></label>' +
@@ -1001,7 +1015,7 @@ function coachSessions(range) {
   return all;
 }
 async function copyForCoach(range) {
-  const text = coachText(P, coachSessions(range), { unit: state.settings.unit, assisted: state.settings.assisted });
+  const text = coachText(P, coachSessions(range), { unit: state.settings.unit, assisted: state.settings.assisted, longFix: state.settings.longFix });
   const box = $("#coachbox");
   if (box) { box.hidden = false; box.value = text; }
   try { await navigator.clipboard.writeText(text); toast("Copied. Paste it into your coach."); return; } catch (e) {}
@@ -1121,6 +1135,12 @@ document.addEventListener("change", (ev) => {
   } else if (f === "progex") { state.progEx = el.value; render(); }
   else if (f === "unit" || f === "restAt") { state.settings[f] = el.value; persistSettings(); render(); }
   else if (f === "sound") { state.settings.sound = el.value === "1"; persistSettings(); }
+  else if (f === "longOn" || f === "longMins") {
+    const lf = Object.assign({}, state.settings.longFix);
+    if (f === "longOn") lf.on = el.value === "1";
+    else { const v = num(el.value); if (!(v >= 10)) return; lf.suggestedMins = v; lf.baselineMins = v; }
+    state.settings.longFix = lf; persistSettings(); render();
+  }
   else if (f === "inc" || f === "round" || f === "bar") { const v = num(el.value); if (v != null && v >= 0) { state.settings[f] = v; persistSettings(); } }
   else if (f === "progfile" && el.files && el.files[0]) {
     loadProgramFile(el.files[0]).catch((e) => toast(e.message || "Couldn't read that file"));

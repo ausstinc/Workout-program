@@ -75,3 +75,30 @@ test("coach text is read-only", () => {
   coachText(deepFreeze(JSON.parse(JSON.stringify(program))), list, OPTS);
   assert.equal(JSON.stringify(list), before);
 });
+
+const { workoutDuration, LONG_WORKOUT } = require("../src/coach.js");
+const lasting = (mins, extra = {}) => { const s = session(6, 0, [[[315, 6]]], extra); s.finishedAt = s.startedAt + mins * 60000; return s; };
+
+test("long workouts: over 1.5x the suggested 45 min counts as 45 min", () => {
+  assert.deepEqual(LONG_WORKOUT, { suggestedMins: 45, factor: 1.5, baselineMins: 45 });
+  assert.deepEqual(workoutDuration(lasting(60)), { mins: 60, rawMins: 60, adjusted: false });
+  assert.deepEqual(workoutDuration(lasting(67)), { mins: 67, rawMins: 67, adjusted: false });
+  assert.deepEqual(workoutDuration(lasting(68)), { mins: 45, rawMins: 68, adjusted: true });
+  assert.deepEqual(workoutDuration(lasting(192)), { mins: 45, rawMins: 192, adjusted: true });
+  assert.equal(workoutDuration(session(6, 0, [], { status: "active" })), null, "unfinished workouts aren't changed");
+});
+
+test("long workouts: the fix can be turned off or set to another length", () => {
+  assert.deepEqual(workoutDuration(lasting(192), { on: false }), { mins: 192, rawMins: 192, adjusted: false });
+  assert.deepEqual(workoutDuration(lasting(80), { suggestedMins: 60, baselineMins: 60 }), { mins: 80, rawMins: 80, adjusted: false });
+  assert.deepEqual(workoutDuration(lasting(95), { suggestedMins: 60, baselineMins: 60 }), { mins: 60, rawMins: 95, adjusted: true });
+});
+
+test("long workouts: the coach text shows 45 min and says what was logged, stored times untouched", () => {
+  const s = deepFreeze(lasting(192));
+  const t = coachText(program, [s], OPTS);
+  assert.match(t, /· 45 min \(adjusted: the app logged 3h 12m, Finish was probably tapped late\) ·/);
+  assert.match(coachText(program, [lasting(50)], OPTS), /· 50 min · /);
+  assert.match(coachText(program, [s], { ...OPTS, longFix: { on: false } }), /· 3h 12m · /);
+  assert.equal(s.finishedAt - s.startedAt, 192 * 60000);
+});

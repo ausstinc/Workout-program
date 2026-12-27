@@ -186,6 +186,8 @@ test("non-deload weeks look exactly the same as the build on main", { skip: !OLD
     const grab = async () => html.push((await page.innerHTML("#main")).replace(/id="elapsed">[^<]*</, 'id="elapsed"><').replace(/Started \d+ min ago/, "Started ago")
       // The assistance checkbox now shows on pull-up and dip cards in every week; nothing else may differ.
       .replace(/<label class="assistsw"[\s\S]*?<\/label>/g, "")
+      // The long-workout settings on the Guide screen (tested separately).
+      .replace(/<label class="field" for="st-long">[\s\S]*?<\/label><label class="field" for="st-sugg">[\s\S]*?<\/label>/, "")
       // The new "Copy for my coach" card on workout and History screens (tested separately).
       .replace(/<section class="card"><div class="eyebrow">(Share with your coach|Copy for my coach)<\/div>[\s\S]*?<\/section>/g, "")
       // Assisted exercises now progress by dropping assistance (tested separately below).
@@ -366,4 +368,29 @@ test("Later hides the update prompt without reloading", async () => {
   await page.click('[data-upd="later"]');
   assert.equal(await page.$(".updbar"), null);
   assert.equal(await page.evaluate(() => window.__stay), 1, "the page was not reloaded");
+});
+
+test("a workout left running shows as 45 min, and the real times are kept", async () => {
+  const srv = await serve(NEW);
+  const { page, errors } = await open(srv);
+  const history = deloadHistory();
+  const s = history["t-w6d3"];
+  s.finishedAt = s.startedAt + 192 * 60000; s.updatedAt = s.finishedAt; // forgot to tap Finish
+  await seed(page, srv.url, history);
+  const before = await stored(page);
+  await page.goto(srv.url + "#history");
+  const row = (id) => page.textContent('[data-act=open][data-id="' + id + '"] .meta');
+  assert.match(await row("t-w6d3"), /· 45 min \(adjusted from 3h 12m\)/);
+  assert.match(await row("t-w6d2"), /· 1h 0m$/, "normal workouts are unchanged");
+
+  await page.goto(srv.url + "#more");
+  assert.match(await page.textContent('label[for="st-long"]'), /Workouts over 68 min/);
+  await page.selectOption("#st-long", "0");
+  await page.goto(srv.url + "#history");
+  assert.match(await row("t-w6d3"), /· 3h 12m$/, "turned off: the real time");
+
+  const after = await stored(page);
+  assert.deepEqual(after.sessions, before.sessions, "the logged start and finish times are never changed");
+  assert.deepEqual(after.settings.longFix, { on: false });
+  assert.deepEqual(errors, []);
 });
