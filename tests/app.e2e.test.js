@@ -196,6 +196,7 @@ test("non-deload weeks look exactly the same as the build on main", { skip: !OLD
       .replace(/<details data-pl="\d+">[\s\S]*?<\/details>/g, "")
       .replace(/<div class="(muted small|small muted)">(Working [^<]*|[^<]*(per side|on the end)[^<]*)<\/div>/g, "")
       .replace(/<h2 class="sec">Plate calculator<\/h2><section class="card" id="pc">[\s\S]*?<\/section>/, "")
+      .replace(/<label class="field" for="st-cof">[\s\S]*?<\/label>/, "")
       // The long-workout settings on the Guide screen (tested separately).
       .replace(/<label class="field" for="st-long">[\s\S]*?<\/label><label class="field" for="st-sugg">[\s\S]*?<\/label>/, "")
       // The new "Copy for my coach" card on workout and History screens (tested separately).
@@ -494,5 +495,41 @@ test("starting a workout shows the growth reminder once; nothing is saved", asyn
   await page.click('[data-act=start][data-w="1"][data-d="0"]');
   await page.waitForSelector(".pump");
   assert.equal(await page.textContent("#pump-t"), "Intro week");
+  assert.deepEqual(errors, []);
+});
+
+test("finishing a workout copies its coach summary", async () => {
+  const srv = await serve(NEW);
+  const { ctx, page, errors } = await open(srv);
+  await ctx.grantPermissions(["clipboard-read", "clipboard-write"], { origin: srv.url.slice(0, -1) });
+  await seed(page, srv.url, deloadHistory());
+  await page.click("[data-tab=program]");
+  await page.click('[data-act=week][data-w="8"]');
+  await start(page, 8, 0);
+  await page.fill("#w-0-0", "315"); await page.fill("#r-0-0", "7");
+  await page.click('#ex-0 [data-act=done][data-s="0"]');
+  await page.fill("#note-0", "felt strong");
+  await page.waitForTimeout(50);
+  await page.click("[data-act=finish]");
+  await page.waitForFunction(() => /Coach summary copied/.test((document.querySelector(".toast") || {}).textContent || ""));
+  const text = await page.evaluate(() => navigator.clipboard.readText());
+  assert.match(text, /^Full Body \(Week 8 of 12\)\n•\tDate: /);
+  assert.match(text, /1\.\tSquat\n•\tSet 1: 315 lb x 7 reps \(new best\)\n•\tSet 2: not done\n•\tNote: felt strong/);
+  assert.equal(text.split("\n\n").length, 1, "just the workout you finished");
+  const done = Object.values((await stored(page)).sessions).filter((s) => s.week === 8 && s.status === "done");
+  assert.equal(done.length, 1, "the workout is saved as finished");
+
+  // Can be turned off.
+  await page.goto(srv.url + "#more");
+  await page.selectOption("#st-cof", "0");
+  assert.equal((await stored(page)).settings.copyOnFinish, false);
+  await page.evaluate(() => navigator.clipboard.writeText("untouched"));
+  await page.goto(srv.url + "#program");
+  await page.click('[data-act=week][data-w="8"]');
+  await start(page, 8, 1);
+  await page.click("[data-act=finish]");
+  await page.waitForFunction(() => /^Saved: /.test((document.querySelector(".toast") || {}).textContent || ""));
+  assert.doesNotMatch(await page.textContent(".toast"), /copied/i);
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "untouched");
   assert.deepEqual(errors, []);
 });
