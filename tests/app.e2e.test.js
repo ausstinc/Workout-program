@@ -186,6 +186,10 @@ test("non-deload weeks look exactly the same as the build on main", { skip: !OLD
     const grab = async () => html.push((await page.innerHTML("#main")).replace(/id="elapsed">[^<]*</, 'id="elapsed"><').replace(/Started \d+ min ago/, "Started ago")
       // The assistance checkbox now shows on pull-up and dip cards in every week; nothing else may differ.
       .replace(/<label class="assistsw"[\s\S]*?<\/label>/g, "")
+      // Plate loading: the card panel, plate lines in warm-ups and the Guide calculator (tested separately).
+      .replace(/<details data-pl="\d+">[\s\S]*?<\/details>/g, "")
+      .replace(/<div class="(muted small|small muted)">(Working [^<]*|[^<]*(per side|on the end)[^<]*)<\/div>/g, "")
+      .replace(/<h2 class="sec">Plate calculator<\/h2><section class="card" id="pc">[\s\S]*?<\/section>/, "")
       // The long-workout settings on the Guide screen (tested separately).
       .replace(/<label class="field" for="st-long">[\s\S]*?<\/label><label class="field" for="st-sugg">[\s\S]*?<\/label>/, "")
       // The new "Copy for my coach" card on workout and History screens (tested separately).
@@ -389,5 +393,61 @@ test("a workout left running shows as 45 min, and the real times are kept", asyn
   const after = await stored(page);
   assert.deepEqual(after.sessions, before.sessions, "the logged start and finish times are never changed");
   assert.deepEqual(after.settings.longFix, { on: false });
+  assert.deepEqual(errors, []);
+});
+
+test("plate loading: a panel on plate-loaded exercises and a calculator on the Guide tab", async () => {
+  const srv = await serve(NEW);
+  const { page, errors } = await open(srv);
+  const history = deloadHistory(); // week 6 Full Body squat 315 x 6, 335 x 4
+  await seed(page, srv.url, history);
+  const before = await stored(page);
+  const rows = (i) => page.$$eval("#pl-" + i + " .plrow", (els) => els.map((e) => e.textContent));
+
+  // A logged workout: plates for what you lifted.
+  await page.goto(srv.url + "#w-t-w6d0");
+  assert.deepEqual(await rows(0), ["Set 1 · 315 lb45 + 45 + 45 per side", "Set 2 · 335 lb45 + 45 + 45 + 10 per side"]);
+  assert.equal(await page.$("#pl-1"), null, "no panel on the pull-up");
+  assert.equal(await page.$("#pl-2"), null, "no panel on the calf raise");
+
+  // A new workout: plates for the greyed-out suggestion, then for what you type.
+  await page.click("[data-tab=program]");
+  await page.click('[data-act=week][data-w="8"]');
+  await page.click('[data-act=start][data-w="8"][data-d="0"]');
+  await page.click('details[data-pl="0"] > summary');
+  assert.deepEqual(await rows(0), ["Set 1 · 315 lb45 + 45 + 45 per side", "Set 2 · 335 lb45 + 45 + 45 + 10 per side"]);
+  await page.fill("#w-0-0", "275"); await page.fill("#w-0-1", "275");
+  assert.deepEqual(await rows(0), ["Set 1–2 · 275 lb45 + 45 + 25 per side"]);
+  await page.fill("#pb-0", "55"); await page.dispatchEvent("#pb-0", "change"); // a heavier bar
+  assert.deepEqual(await rows(0), ["Set 1–2 · 275 lb45 + 45 + 10 + 10 per side"]);
+  assert.match(await page.textContent("#pl-0"), /With 55 lb bar\./);
+  assert.deepEqual((await stored(page)).settings.plateBase, { "Squat (Your Choice)": 55 });
+  await page.click('#ex-0 [data-act=done][data-s="0"]'); // the screen redraws; the panel stays open
+  assert.equal(await page.getAttribute('details[data-pl="0"]', "open"), "");
+
+  // Leg press: plates only, live as you type.
+  await page.click('[data-act=switchday][data-d="2"]');
+  await page.click('[data-act=switchday][data-d="2"]');
+  const lp = await page.$$eval("#main h3", (els) => els.map((e) => e.textContent).indexOf("Leg Press"));
+  assert.match(await page.textContent("#pl-" + lp), /Enter a load and the plates show here\./);
+  await page.fill("#w-" + lp + "-0", "400");
+  assert.deepEqual(await rows(lp), ["Set 1 · 400 lb45 + 45 + 45 + 45 + 10 + 10 per side"]);
+  assert.match(await page.textContent("#pl-" + lp), /Sled weight varies by machine/);
+
+  // Guide tab calculator.
+  await page.goto(srv.url + "#more");
+  await page.fill("#pc-w", "225");
+  assert.equal(await page.textContent("#pc-out .plrow b"), "45 + 45 per side");
+  await page.selectOption("#pc-kind", "onearm");
+  await page.fill("#pc-w", "90");
+  assert.equal(await page.textContent("#pc-out .plrow b"), "45 + 45 on the end");
+  await page.selectOption("#pc-kind", "barbell");
+  await page.uncheck('[data-f=plateset][value="45"]'); // a gym with no 45s
+  await page.fill("#pc-w", "225");
+  assert.equal(await page.textContent("#pc-out .plrow b"), "35 + 35 + 10 + 10 per side");
+  assert.deepEqual((await stored(page)).settings.plates, { lb: [35, 25, 10, 5, 2.5] });
+
+  const after = await stored(page);
+  for (const id of Object.keys(history)) assert.deepEqual(after.sessions[id], before.sessions[id], "session " + id + " unchanged");
   assert.deepEqual(errors, []);
 });
