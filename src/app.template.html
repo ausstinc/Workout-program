@@ -211,6 +211,14 @@ nav.tabs a[aria-current="page"] svg { stroke: var(--sage-strong); }
 .prose p, .prose ul { margin: 0; }
 .prose ul { padding-left: 18px; display: grid; gap: 4px; }
 .toast { position: fixed; left: 50%; top: calc(env(safe-area-inset-top, 0px) + 64px); transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 10px 16px; border-radius: 10px; z-index: 40; font-weight: 600; font-size: 14px; max-width: calc(100% - 32px); }
+.pump { position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; padding: 24px 16px; background: rgb(0 0 0 / .55); }
+.pump .box { width: min(420px, 100%); background: var(--surface); color: var(--ink); border-radius: 16px; padding: 22px 20px 18px; display: grid; gap: 12px; box-shadow: 0 16px 48px rgb(0 0 0 / .3); }
+.pump h2 { margin: 0; font: 800 30px/1.05 var(--display); text-transform: uppercase; letter-spacing: .01em; }
+.pump p { margin: 0; font-size: 16px; line-height: 1.45; color: var(--muted); }
+.plrow { display: flex; justify-content: space-between; gap: 10px; padding: 6px 0; border-top: 1px solid var(--line); font-size: 14px; }
+.plrow:first-of-type { border-top: 0; }
+.plrow b { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.plcheck { display: flex; flex-wrap: wrap; gap: 6px 12px; font-size: 14px; }
 .coachbox { width: 100%; font: 12px/1.45 var(--mono); margin-top: 8px; }
 .updbar { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(env(safe-area-inset-bottom, 0px) + 76px); z-index: 45; width: min(560px, calc(100% - 32px)); display: flex; flex-wrap: wrap; align-items: center; gap: 8px; background: var(--ink); color: var(--bg); padding: 10px 12px; border-radius: 12px; font-size: 14px; font-weight: 600; box-shadow: 0 6px 24px rgba(0,0,0,.18); }
 .updbar span { flex: 1 1 180px; }
@@ -253,6 +261,7 @@ const EMBEDDED = !!P;
 /*PARSER*/
 /*DELOAD*/
 /*COACH*/
+/*PLATES*/
 
 const TECH = {
   "Two Drop Sets (~25% per)": "After reaching failure, reduce the weight by ~25% and go to failure again. Repeat once more, for 3 back-to-back sets.",
@@ -276,6 +285,8 @@ const state = {
   sessions: {},
   settings: { unit: "lb", inc: 5, round: 5, bar: 45, restAt: "low", sound: true, variants: {}, updatedAt: 0 },
   timer: null,
+  plOpen: new Set(), // Plate loading panels left open (this visit only)
+  pc: { w: "", kind: "barbell", base: null }, // Guide tab plate calculator (not saved)
   view: "today",
   open: null,      // session id shown in the workout view
   progEx: null,    // exercise picked on Progress
@@ -477,6 +488,26 @@ function startSession(w, d) {
   state.sessions[s.id] = s;
   persist(s);
   go("workout", s.id);
+  pumpUp(w);
+}
+// A reminder when you start a workout. Shown once per start, never on reload; nothing is saved.
+const PUMP = {
+  hard: ["Growth only happens when it hurts", "The last few reps of every set, the ones that burn, are where the muscle gets built. Don't stop when it gets hard: that's where the set starts working. Hit your RIR target on every working set."],
+  deload: ["Deload week", "No grinding today. Stop 1-3 reps short of failure so you recover, and the hard sets in the next block pay off."],
+  intro: ["Intro week", "Learn the movements and find your weights. Stop a few reps shy of failure this week. The sets that hurt start next week."],
+};
+function pumpUp(w) {
+  const old = $(".pump"); if (old) old.remove();
+  const info = weekInfo(w) || {};
+  const [title, text] = deloadIsWeek(P, w) ? PUMP.deload : /intro/i.test(info.label || "") ? PUMP.intro : PUMP.hard;
+  const el = document.createElement("div");
+  el.className = "pump";
+  el.innerHTML = '<div class="box" role="dialog" aria-modal="true" aria-labelledby="pump-t"><h2 id="pump-t">' + esc(title) + "</h2><p>" + esc(text) + "</p>" +
+    '<button type="button" class="btn primary block" data-pump="go">Let\'s go</button></div>';
+  const close = () => el.remove();
+  el.addEventListener("click", (e) => { if (e.target === el || e.target.closest("[data-pump]")) close(); });
+  document.body.appendChild(el);
+  el.querySelector("[data-pump]").focus();
 }
 // Move a workout to another day of the same week. Sets already logged for an
 // exercise the new day also has (same lift or one of its swaps) come along.
@@ -507,8 +538,15 @@ function finishSession(s) {
   persist(s);
   stopTimer();
   const st = sessionStats(s);
-  toast("Saved: " + st.sets + " sets" + (st.prs ? ", " + st.prs + " PR" + (st.prs > 1 ? "s" : "") : ""));
+  const saved = "Saved: " + st.sets + " sets" + (st.prs ? ", " + st.prs + " PR" + (st.prs > 1 ? "s" : "") : "");
   go("today");
+  if (state.settings.copyOnFinish === false) { toast(saved); return; }
+  // Copy this workout's coach summary. Called straight from the tap, which phones require for the clipboard.
+  const text = coachText(P, [s], { unit: state.settings.unit, assisted: state.settings.assisted, longFix: state.settings.longFix });
+  let copied;
+  try { copied = navigator.clipboard.writeText(text); } catch (e) { copied = Promise.reject(e); }
+  Promise.resolve(copied).then(() => toast(saved + ". Coach summary copied: paste it into your coach."),
+    () => toast(saved + ". Couldn't copy: open it in History and tap Copy for my coach."));
 }
 
 /* ---------- rest timer ---------- */
@@ -733,6 +771,7 @@ function exCard(s, x, i) {
   }
 
   h += '<div class="sets"><div class="hdr"><span>Set</span><span>' + (def.timed ? "Added load" : "Load (" + esc(state.settings.unit) + ")") + "</span><span>" + (def.timed ? "Seconds" : "Reps") + "</span><span>RIR</span><span></span></div>";
+  const targets = [];
   x.sets.forEach((t, si) => {
     const phW = last && last.sets[si] ? fmtW(num(last.sets[si].w)) : sug && sug.load != null ? fmtW(sug.load) : "";
     const phLoad = (sug && sug.up && sug.load != null ? fmtW(sug.load) : phW) || (si > 0 ? x.sets[si - 1].w : "");
@@ -740,6 +779,7 @@ function exCard(s, x, i) {
     // Deload weeks: the greyed-out hint is the deload target, never written unless you tick the set.
     const dlLoad = dl && dl.load != null ? fmtW(dl.load) : null;
     const dlR = dl && dl.reps ? String(range(def.reps)[0]) : null;
+    targets.push(num(t.w) ?? num(dlLoad ?? phLoad));
     h += '<div class="set' + (t.done ? " done" : "") + '">' +
       '<span class="n">' + (t.pr ? '<span class="pr">PR</span>' : "") + (si + 1) + "</span>" +
       '<input id="w-' + i + "-" + si + '" type="number" inputmode="decimal" step="any" min="0" aria-label="Set ' + (si + 1) + ' load" data-f="w" data-i="' + i + '" data-s="' + si + '" value="' + esc(t.w) + '" placeholder="' + esc(dlLoad ?? phLoad) + '">' +
@@ -748,19 +788,57 @@ function exCard(s, x, i) {
       '<button type="button" class="chk" data-act="done" data-i="' + i + '" data-s="' + si + '" aria-pressed="' + !!t.done + '" aria-label="Mark set ' + (si + 1) + ' done">✓</button></div>';
   });
   h += "</div>";
+  if (!def.timed && plateKind(x.name)) h += '<details data-pl="' + i + '"' + (state.plOpen.has(s.day + "-" + i) ? " open" : "") + '><summary>Plate loading</summary><div id="pl-' + i + '">' + plateHtml(x.name, targets, i) + "</div></details>";
   if (tech) h += '<label class="techdone" for="td-' + i + '"><input id="td-' + i + '" type="checkbox" data-f="tech" data-i="' + i + '"' + (x.tech ? " checked" : "") + "> Did the " + esc(tech.toLowerCase()) + " on the last set</label>";
   h += '<div style="padding:0 14px 12px" class="row"><input class="exnote" id="note-' + i + '" data-f="note" data-i="' + i + '" placeholder="Note (seat height, grip, how it felt)" value="' + esc(x.note) + '" style="flex:1">' +
     '<button class="btn sm ghost" data-act="skip" data-i="' + i + '">' + (x.skipped ? "Unskip" : "Skip") + "</button></div>";
   return h + "</section>";
 }
 
-function plates(total) {
-  const bar = state.settings.bar;
-  if (!(total > bar)) return "";
-  const kinds = state.settings.unit === "kg" ? [25, 20, 15, 10, 5, 2.5, 1.25] : [45, 35, 25, 10, 5, 2.5];
-  let side = (total - bar) / 2; const out = [];
-  for (const p of kinds) while (side >= p - 1e-9) { out.push(p); side -= p; }
-  return out.length ? out.join(" + ") + " per side" : "";
+/* ---------- plate loading ---------- */
+const myPlates = () => ((state.settings.plates || {})[state.settings.unit] || PLATE_CONFIG.plates[state.settings.unit]).slice().sort((a, b) => b - a);
+function plateBase(name, kind) {
+  const own = (state.settings.plateBase || {})[name];
+  return own != null ? own : kind.base === "bar" ? state.settings.bar : kind.base;
+}
+function baseText(base, kind) {
+  const u = state.settings.unit;
+  return base > 0 ? base + " " + u + (kind.key === "barbell" ? " bar" : " start weight") : "plates only";
+}
+// Plates for a total on this exercise, or "" when nothing needs loading.
+function platesFor(name, total) {
+  const kind = plateKind(name);
+  if (!kind || !(total > 0)) return "";
+  const plan = platePlan(total, plateBase(name, kind), kind.sides, myPlates());
+  return plan && plan.per.length ? plateText(plan, kind.sides, state.settings.unit) : "";
+}
+function plateHtml(name, targets, i) {
+  const kind = plateKind(name), u = state.settings.unit, base = plateBase(name, kind);
+  let h = '<label class="field" for="pb-' + i + '"><span>Start weight counted in your log (' + (kind.key === "barbell" ? "bar" : "bar or sled") + ", " + u + ")</span>" +
+    '<input id="pb-' + i + '" type="number" inputmode="decimal" step="any" min="0" data-f="platebase" data-i="' + i + '" value="' + base + '"></label>';
+  if (kind.note) h += '<p class="small muted" style="margin:4px 0 8px">' + esc(kind.note) + "</p>";
+  const rows = [];
+  targets.forEach((w, k) => {
+    if (!(w > 0)) return;
+    const prev = rows[rows.length - 1];
+    if (prev && prev.w === w) { prev.to = k + 1; return; }
+    rows.push({ from: k + 1, to: k + 1, w });
+  });
+  if (!rows.length) return h + '<p class="small muted" style="margin:0">Enter a load and the plates show here.</p>';
+  h += rows.map((r) => {
+    const plan = platePlan(r.w, base, kind.sides, myPlates());
+    return '<div class="plrow"><span>Set ' + r.from + (r.to > r.from ? "–" + r.to : "") + " · " + fmtW(r.w) + " " + u + "</span><b>" + esc(plateText(plan, kind.sides, u)) + "</b></div>";
+  }).join("");
+  return h + '<p class="small muted" style="margin:6px 0 0">With ' + baseText(base, kind) + ". Plates you have: " + myPlates().join(", ") + " " + u + " (change on the Guide tab).</p>";
+}
+function domTargets(i) {
+  const out = [];
+  for (let k = 0; ; k++) { const el = $("#w-" + i + "-" + k); if (!el) break; out.push(num(el.value) ?? num(el.placeholder)); }
+  return out;
+}
+function refreshPlates(s, i) {
+  const el = $("#pl-" + i);
+  if (el) el.innerHTML = plateHtml(s.ex[i].name, domTargets(i), i);
 }
 function warmupHtml(s, i) {
   const def = P.days[s.day].exercises[i], x = s.ex[i];
@@ -770,7 +848,7 @@ function warmupHtml(s, i) {
   const sug = suggestion(def, x.name, s.id);
   const dl = deloadIsWeek(P, s.week) ? deloadFor(s, x, i) : null;
   const work = num(x.sets[0].w) ?? (dl ? (dl.kind === "load" ? dl.load : null) : sug ? sug.load : null);
-  const barbell = /barbell|squat|rdl/i.test(x.name) && !/machine|pendulum|hack|belt|leg press/i.test(x.name);
+  const kind = plateKind(x.name);
   let h = "";
   if (r[1] > r[0]) {
     h += '<div class="row small"><span class="muted">Sets:</span><span class="seg">';
@@ -782,9 +860,9 @@ function warmupHtml(s, i) {
   h += '<table class="wu"><tbody>' + WARMUP[n].map(([f, reps], k) => {
     const wt = Math.max(0, roundTo(work * f, state.settings.round));
     return "<tr><td>Warm-up " + (k + 1) + ' <span class="muted">· ' + Math.round(f * 100) + "%</span></td><td class=\"num\">" + fmtW(wt) + " " + state.settings.unit + " × " + reps +
-      (barbell && plates(wt) ? '<div class="muted small">' + plates(wt) + "</div>" : "") + "</td></tr>";
+      (platesFor(x.name, wt) ? '<div class="muted small">' + platesFor(x.name, wt) + "</div>" : "") + "</td></tr>";
   }).join("") + "</tbody></table>";
-  if (barbell && plates(work)) h += '<div class="small muted">Working ' + fmtW(work) + ": " + plates(work) + " (" + state.settings.bar + " " + state.settings.unit + " bar)</div>";
+  if (platesFor(x.name, work)) h += '<div class="small muted">Working ' + fmtW(work) + ": " + platesFor(x.name, work) + " (" + baseText(plateBase(x.name, kind), kind) + ")</div>";
   return h;
 }
 
@@ -851,6 +929,27 @@ function chart(pts) {
     '<text x="' + L + '" y="' + (H - 6) + '">' + dateStr(pts[0].t) + '</text><text x="' + (W - R) + '" y="' + (H - 6) + '" text-anchor="end">' + dateStr(pts[pts.length - 1].t) + "</text></svg>";
 }
 
+// Guide tab: work out the plates for any weight. Nothing here is saved except which plates you have.
+const CALC_KINDS = [["barbell", "Barbell (both sides)"], ["sled", "Plate-loaded machine (both sides)"], ["onearm", "One end (T-bar / landmine)"]];
+function calcKind() { return PLATE_CONFIG.kinds.find((k) => k.key === state.pc.kind) || PLATE_CONFIG.kinds.find((k) => k.key === "barbell"); }
+function calcBase() { const k = calcKind(); return state.pc.base !== null && state.pc.base !== "" && num(state.pc.base) != null ? num(state.pc.base) : k.base === "bar" ? state.settings.bar : k.base; }
+function calcHtml() {
+  const w = num(state.pc.w), k = calcKind(), u = state.settings.unit;
+  if (!(w > 0)) return '<p class="small muted" style="margin:0">Type a total weight to see the plates.</p>';
+  const plan = platePlan(w, calcBase(), k.sides, myPlates());
+  return '<div class="plrow"><span>' + fmtW(w) + " " + u + "</span><b>" + esc(plateText(plan, k.sides, u)) + "</b></div>" +
+    '<p class="small muted" style="margin:4px 0 0">With ' + baseText(calcBase(), k) + ".</p>";
+}
+function calcForm() {
+  const u = state.settings.unit, have = new Set(myPlates());
+  return '<p class="small muted" style="margin:0 0 8px">Each plate-loaded exercise also has a <b>Plate loading</b> panel under its sets, worked out from that set\'s load.</p>' +
+    '<div class="grid2"><label class="field" for="pc-w"><span>Total weight (' + u + ')</span><input id="pc-w" type="number" inputmode="decimal" step="any" min="0" data-f="pc-w" value="' + esc(state.pc.w) + '"></label>' +
+    '<label class="field" for="pc-kind"><span>Loading</span><select id="pc-kind" data-f="pc-kind">' + CALC_KINDS.map(([v, l]) => '<option value="' + v + '"' + (state.pc.kind === v ? " selected" : "") + ">" + l + "</option>").join("") + "</select></label>" +
+    '<label class="field" for="pc-base"><span>Start weight (bar or sled, ' + u + ')</span><input id="pc-base" type="number" inputmode="decimal" step="any" min="0" data-f="pc-base" value="' + calcBase() + '"></label></div>' +
+    '<div id="pc-out" role="status">' + calcHtml() + "</div>" +
+    '<div class="field" style="margin-top:10px"><span>Plates you have (' + u + ')</span><div class="plcheck">' +
+    PLATE_CONFIG.plates[u].map((p) => '<label><input type="checkbox" data-f="plateset" value="' + p + '"' + (have.has(p) ? " checked" : "") + "> " + p + "</label>").join("") + "</div></div>";
+}
 function longFixFields() {
   const f = Object.assign({}, LONG_WORKOUT, state.settings.longFix || {});
   const over = Math.round(f.suggestedMins * f.factor);
@@ -871,6 +970,7 @@ function viewMore() {
     '<h2 class="sec">Rest</h2><section class="card prose"><ul><li>Working sets: the listed rest. Heavy compounds 3–5 min, lighter work 1–2 min.</li><li>Warm-up sets: 0–60 seconds.</li><li>Between exercises: 1–5 min depending on how demanding it was.</li></ul></section>' +
     '<h2 class="sec">Warm-up protocol</h2><section class="card prose"><p>5–10 minutes of light cardio. Optional: arm swings, arm circles, leg swings (10 per side), cable external rotations (15 per side). Then the exercise-specific sets:</p>' +
     '<div class="tblwrap"><table class="tbl"><tbody>' + Object.entries(WARMUP).map(([n, a]) => '<tr><td><b>' + n + " set" + (n > 1 ? "s" : "") + "</b></td><td>" + a.map(([f, r]) => "~" + Math.round(f * 100) + "% × " + r).join("<br>") + "</td></tr>").join("") + "</tbody></table></div></section>" +
+    '<h2 class="sec">Plate calculator</h2><section class="card" id="pc">' + calcForm() + "</section>" +
     '<h2 class="sec">Block 2 last-set techniques</h2><section class="card prose">' + Object.entries(TECH).map(([k, v]) => "<p><b>" + esc(k) + ".</b> " + esc(v) + "</p>").join("") + "</section>" +
     '<h2 class="sec">Settings</h2><section class="card">' +
     '<div class="grid2"><label class="field" for="st-unit"><span>Units</span>' + sel("st-unit", "unit", s.unit, [["lb", "Pounds (lb)"], ["kg", "Kilograms (kg)"]]) + "</label>" +
@@ -879,7 +979,9 @@ function viewMore() {
     '<label class="field" for="st-bar"><span>Barbell weight</span><input id="st-bar" type="number" inputmode="decimal" step="any" data-f="bar" value="' + s.bar + '"></label>' +
     '<label class="field" for="st-rest"><span>Rest timer starts at</span>' + sel("st-rest", "restAt", s.restAt, [["low", "Low end (e.g. 2 of 2–3 min)"], ["high", "High end (e.g. 3 of 2–3 min)"]]) + "</label>" +
     '<label class="field" for="st-sound"><span>Timer alert</span>' + sel("st-sound", "sound", s.sound ? "1" : "0", [["1", "Beep + vibrate"], ["0", "Silent"]]) + "</label>" +
-    longFixFields() + "</div></section>" +
+    longFixFields() +
+    '<label class="field" for="st-cof"><span>When I finish a workout</span>' + sel("st-cof", "copyOnFinish", s.copyOnFinish === false ? "0" : "1", [["1", "Copy the coach summary"], ["0", "Don't copy anything"]]) + "</label>" +
+    "</div></section>" +
     '<h2 class="sec">Your data</h2><section class="card prose"><p id="syncinfo">' + (db ? "Workouts sync to this page's private storage, so they follow you to any device where you open this link." : "Workouts are saved on this phone only. Nothing is uploaded. Export a backup now and then (Save to Files or iCloud Drive) so a lost or replaced phone doesn't take your log with it.") + "</p>" +
     '<div class="row"><button class="btn" data-act="export-json">Export backup (JSON)</button><button class="btn" data-act="export-csv">Export sets (CSV)</button></div>' +
     '<label class="field" for="imp"><span>Restore a backup</span><input id="imp" type="file" accept=".json,application/json" data-f="import"></label>' +
@@ -1099,6 +1201,13 @@ function toggleSet(s, i, si) {
   softRender();
 }
 
+// Remember which Plate loading panels are open, so they stay open when the screen redraws.
+document.addEventListener("toggle", (ev) => {
+  const d = ev.target;
+  if (!d || !d.dataset || d.dataset.pl == null) return;
+  const s = state.sessions[state.open], key = (s ? s.day : "") + "-" + d.dataset.pl;
+  if (d.open) state.plOpen.add(key); else state.plOpen.delete(key);
+}, true);
 document.addEventListener("input", (ev) => {
   const el = ev.target, f = el.dataset && el.dataset.f;
   if (!f) return;
@@ -1107,7 +1216,9 @@ document.addEventListener("input", (ev) => {
     s.ex[+el.dataset.i].sets[+el.dataset.s][f] = el.value;
     persist(s);
     if (f === "w" && el.dataset.s === "0") { const wu = $("#wu-" + el.dataset.i); if (wu) wu.innerHTML = warmupHtml(s, +el.dataset.i); }
-  } else if (s && f === "note") { s.ex[+el.dataset.i].note = el.value; persist(s); }
+    if (f === "w") refreshPlates(s, +el.dataset.i);
+  } else if (f === "pc-w" || f === "pc-base") { state.pc[f === "pc-w" ? "w" : "base"] = el.value; const o = $("#pc-out"); if (o) o.innerHTML = calcHtml(); }
+  else if (s && f === "note") { s.ex[+el.dataset.i].note = el.value; persist(s); }
   else if (s && f === "snotes") { s.notes = el.value; persist(s); }
 });
 document.addEventListener("change", (ev) => {
@@ -1126,6 +1237,22 @@ document.addEventListener("change", (ev) => {
     if (el.checked) a[name] = true; else delete a[name];
     state.settings.assisted = a;
     persistSettings(); render();
+  } else if (s && f === "platebase") {
+    const i = +el.dataset.i, name = s.ex[i].name, v = num(el.value);
+    if (v == null || v < 0) return;
+    const pb = Object.assign({}, state.settings.plateBase);
+    const kind = plateKind(name), dflt = kind.base === "bar" ? state.settings.bar : kind.base;
+    if (v === dflt) delete pb[name]; else pb[name] = v;
+    state.settings.plateBase = pb; persistSettings();
+    refreshPlates(s, i);
+    const wu = $("#wu-" + i); if (wu) wu.innerHTML = warmupHtml(s, i);
+  } else if (f === "pc-kind") { state.pc.kind = el.value; state.pc.base = null; render(); }
+  else if (f === "plateset") {
+    const u = state.settings.unit, cur = new Set(myPlates()), p = +el.value;
+    if (el.checked) cur.add(p); else cur.delete(p);
+    const all = Object.assign({}, state.settings.plates);
+    all[u] = [...cur].sort((a, b) => b - a);
+    state.settings.plates = all; persistSettings(); render();
   } else if (s && f === "tech") { s.ex[+el.dataset.i].tech = el.checked; persist(s); }
   else if (s && f === "sdate" && el.value) {
     const [y, m, d] = el.value.split("-").map(Number), old = new Date(s.startedAt);
@@ -1135,6 +1262,7 @@ document.addEventListener("change", (ev) => {
   } else if (f === "progex") { state.progEx = el.value; render(); }
   else if (f === "unit" || f === "restAt") { state.settings[f] = el.value; persistSettings(); render(); }
   else if (f === "sound") { state.settings.sound = el.value === "1"; persistSettings(); }
+  else if (f === "copyOnFinish") { state.settings.copyOnFinish = el.value === "1"; persistSettings(); }
   else if (f === "longOn" || f === "longMins") {
     const lf = Object.assign({}, state.settings.longFix);
     if (f === "longOn") lf.on = el.value === "1";

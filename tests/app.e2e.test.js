@@ -69,6 +69,12 @@ async function seed(page, url, sessions) {
 const scriptsOf = (html) => [...html.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/g)].map((m) => m[1]).join("\n");
 const NEW_SCRIPTS = scriptsOf(fs.readFileSync(path.join(NEW, "index.html"), "utf8"));
 const onNewBuild = (page) => page.evaluate(() => [...document.scripts].filter((s) => !s.src).map((s) => s.textContent).join("\n")).then((t) => t === NEW_SCRIPTS);
+// Tap Start, then close the reminder that pops up (older builds don't have one).
+async function start(page, w, d) {
+  await page.click('[data-act=start][data-w="' + w + '"][data-d="' + d + '"]');
+  const go = await page.waitForSelector("[data-pump]", { timeout: 1500 }).catch(() => null);
+  if (go) { await go.click(); await page.waitForSelector(".pump", { state: "detached" }); }
+}
 const stored = (page) => page.evaluate(() => JSON.parse(localStorage.getItem("minmax.v1")));
 const values = (page) => page.$$eval("#main input, #main textarea:not(#coachbox)", (els) => els.map((e) => [e.id, e.type === "checkbox" ? e.checked : e.value]));
 
@@ -76,7 +82,7 @@ const values = (page) => page.$$eval("#main input, #main textarea:not(#coachbox)
 async function logHalfAWorkout(page) {
   await page.click("[data-tab=program]");
   await page.click('[data-act=week][data-w="6"]');
-  await page.click('[data-act=start][data-w="6"][data-d="3"]');
+  await start(page, 6, 3);
   await page.fill("#w-0-0", "150"); await page.fill("#r-0-0", "9"); await page.fill("#q-0-0", "1");
   await page.click('#ex-0 [data-act=done][data-s="0"]');
   await page.fill("#w-0-1", "150"); await page.fill("#r-0-1", "8"); // typed, not ticked yet
@@ -142,7 +148,7 @@ test("deload week: banner, a hint on every exercise, nothing filled in", async (
   await seed(page, srv.url, history);
   await page.click("[data-tab=program]");
   await page.click('[data-act=week][data-w="7"]');
-  await page.click('[data-act=start][data-w="7"][data-d="0"]');
+  await start(page, 7, 0);
 
   assert.equal((await page.textContent(".tech.banner")).trim(), "Deload week: same exercises, stop 1-3 reps short of failure, no extra sets.");
   const hints = await page.$$eval("[data-deload]", (els) => els.map((e) => e.textContent));
@@ -186,6 +192,11 @@ test("non-deload weeks look exactly the same as the build on main", { skip: !OLD
     const grab = async () => html.push((await page.innerHTML("#main")).replace(/id="elapsed">[^<]*</, 'id="elapsed"><').replace(/Started \d+ min ago/, "Started ago")
       // The assistance checkbox now shows on pull-up and dip cards in every week; nothing else may differ.
       .replace(/<label class="assistsw"[\s\S]*?<\/label>/g, "")
+      // Plate loading: the card panel, plate lines in warm-ups and the Guide calculator (tested separately).
+      .replace(/<details data-pl="\d+">[\s\S]*?<\/details>/g, "")
+      .replace(/<div class="(muted small|small muted)">(Working [^<]*|[^<]*(per side|on the end)[^<]*)<\/div>/g, "")
+      .replace(/<h2 class="sec">Plate calculator<\/h2><section class="card" id="pc">[\s\S]*?<\/section>/, "")
+      .replace(/<label class="field" for="st-cof">[\s\S]*?<\/label>/, "")
       // The long-workout settings on the Guide screen (tested separately).
       .replace(/<label class="field" for="st-long">[\s\S]*?<\/label><label class="field" for="st-sugg">[\s\S]*?<\/label>/, "")
       // The new "Copy for my coach" card on workout and History screens (tested separately).
@@ -214,7 +225,7 @@ test("after the deload week, suggestions use the last normal week, not the deloa
   await seed(page, srv.url, history);
   await page.click("[data-tab=program]");
   await page.click('[data-act=week][data-w="8"]');
-  await page.click('[data-act=start][data-w="8"][data-d="0"]');
+  await start(page, 8, 0);
 
   assert.equal(await page.$$eval("[data-deload], .tech.banner", (els) => els.length), 0, "no deload hints in week 8");
   const hint = (i) => page.textContent("#ex-" + i + " .hint");
@@ -248,7 +259,7 @@ test("assisted exercises progress by taking assistance away in normal weeks", as
   await seed(page, srv.url, history);
   await page.click("[data-tab=program]");
   await page.click('[data-act=week][data-w="8"]');
-  await page.click('[data-act=start][data-w="8"][data-d="0"]');
+  await start(page, 8, 0);
   const hint = (i) => page.textContent("#ex-" + i + " .hint");
 
   // Plain "Pull-Up": treated as added weight until you say it's assistance.
@@ -290,7 +301,7 @@ test("copy for my coach: one workout or a range, as plain text, nothing saved", 
   await page.waitForFunction(() => !document.querySelector("#coachbox").hidden);
   const one = await page.evaluate(() => navigator.clipboard.readText());
   assert.equal(await page.inputValue("#coachbox"), one, "the same text is shown on screen");
-  assert.match(one, /^Full Body \(Week 6 of 12\)\n•\tDate: \d{4}-\d{2}-\d{2}\n•\tStart Time: \d{2}:\d{2} (AM|PM)\n•\tDuration: 60 minutes\nExercises:\n/);
+  assert.match(one, /^Full Body Week 6 \d{1,2}-\d{1,2}\n•\tDate: \d{4}-\d{2}-\d{2}\n•\tStart Time: \d{2}:\d{2} (AM|PM)\n•\tDuration: 60 minutes\nExercises:\n/);
   assert.equal(one.split("\n\n").length, 1, "one workout");
   assert.match(one, /1\.\tSquat\n•\tSet 1: 315 lb x 6 reps\n•\tSet 2: 335 lb x 4 reps\n•\tNote: belt on set 2\n/);
   assert.match(one, /2\.\tPull-Up \(Wide Grip\)\n•\tSet 1: not done/);
@@ -302,7 +313,7 @@ test("copy for my coach: one workout or a range, as plain text, nothing saved", 
   await page.waitForFunction(() => !document.querySelector("#coachbox").hidden);
   const all = await page.evaluate(() => navigator.clipboard.readText());
   const heads = all.split("\n\n").map((b) => b.split("\n")[0]);
-  assert.deepEqual(heads, ["Full Body (Week 5 of 12)", "Full Body (Week 6 of 12)", "Upper (Week 6 of 12)", "Lower (Week 6 of 12)", "Arms/Delts (Week 6 of 12)"]);
+  assert.deepEqual(heads.map((h) => h.replace(/ \d{1,2}-\d{1,2}$/, "")), ["Full Body Week 5", "Full Body Week 6", "Upper Week 6", "Lower Week 6", "Arms/Delts Week 6"]);
   assert.match(all, /2\.\tAssisted Pull-Up\n•\tSet 1: 100 lb x 7 reps\n•\tSet 2: 100 lb x 6 reps\n•\tNote: assisted; the weight is machine assistance, so lower is harder/);
   assert.match(all, /2\.\tDead Hang\n•\tSet 1: 45 seconds\n•\tSet 2: 40 seconds/);
 
@@ -389,5 +400,136 @@ test("a workout left running shows as 45 min, and the real times are kept", asyn
   const after = await stored(page);
   assert.deepEqual(after.sessions, before.sessions, "the logged start and finish times are never changed");
   assert.deepEqual(after.settings.longFix, { on: false });
+  assert.deepEqual(errors, []);
+});
+
+test("plate loading: a panel on plate-loaded exercises and a calculator on the Guide tab", async () => {
+  const srv = await serve(NEW);
+  const { page, errors } = await open(srv);
+  const history = deloadHistory(); // week 6 Full Body squat 315 x 6, 335 x 4
+  await seed(page, srv.url, history);
+  const before = await stored(page);
+  const rows = (i) => page.$$eval("#pl-" + i + " .plrow", (els) => els.map((e) => e.textContent));
+
+  // A logged workout: plates for what you lifted.
+  await page.goto(srv.url + "#w-t-w6d0");
+  assert.deepEqual(await rows(0), ["Set 1 · 315 lb45 + 45 + 45 per side", "Set 2 · 335 lb45 + 45 + 45 + 10 per side"]);
+  assert.equal(await page.$("#pl-1"), null, "no panel on the pull-up");
+  assert.equal(await page.$("#pl-2"), null, "no panel on the calf raise");
+
+  // A new workout: plates for the greyed-out suggestion, then for what you type.
+  await page.click("[data-tab=program]");
+  await page.click('[data-act=week][data-w="8"]');
+  await start(page, 8, 0);
+  await page.click('details[data-pl="0"] > summary');
+  assert.deepEqual(await rows(0), ["Set 1 · 315 lb45 + 45 + 45 per side", "Set 2 · 335 lb45 + 45 + 45 + 10 per side"]);
+  await page.fill("#w-0-0", "275"); await page.fill("#w-0-1", "275");
+  assert.deepEqual(await rows(0), ["Set 1–2 · 275 lb45 + 45 + 25 per side"]);
+  await page.fill("#pb-0", "55"); await page.dispatchEvent("#pb-0", "change"); // a heavier bar
+  assert.deepEqual(await rows(0), ["Set 1–2 · 275 lb45 + 45 + 10 + 10 per side"]);
+  assert.match(await page.textContent("#pl-0"), /With 55 lb bar\./);
+  assert.deepEqual((await stored(page)).settings.plateBase, { "Squat (Your Choice)": 55 });
+  await page.click('#ex-0 [data-act=done][data-s="0"]'); // the screen redraws; the panel stays open
+  assert.equal(await page.getAttribute('details[data-pl="0"]', "open"), "");
+
+  // Leg press: plates only, live as you type.
+  await page.click('[data-act=switchday][data-d="2"]');
+  await page.click('[data-act=switchday][data-d="2"]');
+  const lp = await page.$$eval("#main h3", (els) => els.map((e) => e.textContent).indexOf("Leg Press"));
+  assert.match(await page.textContent("#pl-" + lp), /Enter a load and the plates show here\./);
+  await page.fill("#w-" + lp + "-0", "400");
+  assert.deepEqual(await rows(lp), ["Set 1 · 400 lb45 + 45 + 45 + 45 + 10 + 10 per side"]);
+  assert.match(await page.textContent("#pl-" + lp), /Sled weight varies by machine/);
+
+  // Guide tab calculator.
+  await page.goto(srv.url + "#more");
+  await page.fill("#pc-w", "225");
+  assert.equal(await page.textContent("#pc-out .plrow b"), "45 + 45 per side");
+  await page.selectOption("#pc-kind", "onearm");
+  await page.fill("#pc-w", "90");
+  assert.equal(await page.textContent("#pc-out .plrow b"), "45 + 45 on the end");
+  await page.selectOption("#pc-kind", "barbell");
+  await page.uncheck('[data-f=plateset][value="45"]'); // a gym with no 45s
+  await page.fill("#pc-w", "225");
+  assert.equal(await page.textContent("#pc-out .plrow b"), "35 + 35 + 10 + 10 per side");
+  assert.deepEqual((await stored(page)).settings.plates, { lb: [35, 25, 10, 5, 2.5] });
+
+  const after = await stored(page);
+  for (const id of Object.keys(history)) assert.deepEqual(after.sessions[id], before.sessions[id], "session " + id + " unchanged");
+  assert.deepEqual(errors, []);
+});
+
+test("starting a workout shows the growth reminder once; nothing is saved", async () => {
+  const srv = await serve(NEW);
+  const { page, errors } = await open(srv);
+  await seed(page, srv.url, deloadHistory());
+  await page.click("[data-tab=program]");
+  await page.click('[data-act=week][data-w="8"]');
+  const before = await stored(page);
+  await page.click('[data-act=start][data-w="8"][data-d="0"]');
+  await page.waitForSelector(".pump");
+  assert.equal(await page.textContent("#pump-t"), "Growth only happens when it hurts");
+  assert.match(await page.textContent(".pump p"), /The last few reps of every set, the ones that burn, are where the muscle gets built\./);
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.pump), "go", "the button has focus");
+  const live = Object.values((await stored(page)).sessions).filter((s) => s.status === "active");
+  assert.equal(live.length, 1, "the workout started underneath");
+  await page.click("[data-pump]");
+  assert.equal(await page.$(".pump"), null);
+  await page.fill("#w-0-0", "315"); // the workout is usable once it's closed
+  await page.reload();
+  await page.waitForSelector("#w-0-0");
+  assert.equal(await page.$(".pump"), null, "no reminder when the app reopens mid-workout");
+  const after = await stored(page);
+  assert.deepEqual(Object.keys(after.settings).sort(), Object.keys(before.settings).sort(), "nothing new in settings");
+
+  // Deload and intro weeks get the matching message instead.
+  await page.goto(srv.url + "#program");
+  await page.click('[data-act=week][data-w="7"]');
+  await page.click('[data-act=start][data-w="7"][data-d="1"]');
+  await page.waitForSelector(".pump");
+  assert.equal(await page.textContent("#pump-t"), "Deload week");
+  await page.click(".pump", { position: { x: 5, y: 5 } }); // tapping outside closes it too
+  assert.equal(await page.$(".pump"), null);
+  await page.goto(srv.url + "#program");
+  await page.click('[data-act=week][data-w="1"]');
+  await page.click('[data-act=start][data-w="1"][data-d="0"]');
+  await page.waitForSelector(".pump");
+  assert.equal(await page.textContent("#pump-t"), "Intro week");
+  assert.deepEqual(errors, []);
+});
+
+test("finishing a workout copies its coach summary", async () => {
+  const srv = await serve(NEW);
+  const { ctx, page, errors } = await open(srv);
+  await ctx.grantPermissions(["clipboard-read", "clipboard-write"], { origin: srv.url.slice(0, -1) });
+  await seed(page, srv.url, deloadHistory());
+  await page.click("[data-tab=program]");
+  await page.click('[data-act=week][data-w="8"]');
+  await start(page, 8, 0);
+  await page.fill("#w-0-0", "315"); await page.fill("#r-0-0", "7");
+  await page.click('#ex-0 [data-act=done][data-s="0"]');
+  await page.fill("#note-0", "felt strong");
+  await page.waitForTimeout(50);
+  await page.click("[data-act=finish]");
+  await page.waitForFunction(() => /Coach summary copied/.test((document.querySelector(".toast") || {}).textContent || ""));
+  const text = await page.evaluate(() => navigator.clipboard.readText());
+  assert.match(text, /^Full Body Week 8 \d{1,2}-\d{1,2}\n•\tDate: /);
+  assert.match(text, /1\.\tSquat\n•\tSet 1: 315 lb x 7 reps \(new best\)\n•\tSet 2: not done\n•\tNote: felt strong/);
+  assert.equal(text.split("\n\n").length, 1, "just the workout you finished");
+  const done = Object.values((await stored(page)).sessions).filter((s) => s.week === 8 && s.status === "done");
+  assert.equal(done.length, 1, "the workout is saved as finished");
+
+  // Can be turned off.
+  await page.goto(srv.url + "#more");
+  await page.selectOption("#st-cof", "0");
+  assert.equal((await stored(page)).settings.copyOnFinish, false);
+  await page.evaluate(() => navigator.clipboard.writeText("untouched"));
+  await page.goto(srv.url + "#program");
+  await page.click('[data-act=week][data-w="8"]');
+  await start(page, 8, 1);
+  await page.click("[data-act=finish]");
+  await page.waitForFunction(() => /^Saved: /.test((document.querySelector(".toast") || {}).textContent || ""));
+  assert.doesNotMatch(await page.textContent(".toast"), /copied/i);
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "untouched");
   assert.deepEqual(errors, []);
 });
