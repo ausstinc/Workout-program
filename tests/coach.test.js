@@ -17,56 +17,60 @@ function sample() {
   return [b, a, c];
 }
 
-test("coach text: a full workout with sets, RIR, PRs, notes and the plan", () => {
+test("coach text: the coach's layout for a full workout", () => {
   const t = coachText(program, sample(), { ...OPTS, assisted: { "Pull-Up (Wide Grip)": true } });
-  const fb = t.split("\n\n")[1];
-  assert.equal(fb, [
-    "=== Tue, Oct 6, 2026 · Week 6 of 12 (Block 1) · Full Body ===",
-    "Finished · started 5:00 PM · 60 min · 4 of 5 sets done · volume 6,430 lb · 1 new best",
-    "1. Squat (Your Choice) · plan 2 x 6-8 @ RIR 1/0, rest 2-3 min",
-    "   Set 1: 315 lb x 6 @ RIR 1",
-    "   Set 2: 335 lb x 4 (new best)",
-    "   Note: belt on set 2",
-    "2. Pull-Up (Wide Grip) · plan 2 x 6-8 @ RIR 1/0, rest 2-3 min",
-    "   (assisted: the load is help from the machine, so lower is harder)",
-    "   Set 1: 150 lb assistance x 8",
-    "   Set 2: not done",
-    "3. Standing Calf Raise · plan 1 x 6-8 @ RIR 0, rest 2-3 min",
-    "   Set 1: 400 lb x 8",
-    "Workout notes: slept 6h",
+  assert.equal(t.split("\n\n")[0], [
+    "Full Body (Week 6 of 12)",
+    "•\tDate: 2026-10-06",
+    "•\tStart Time: 05:00 PM",
+    "•\tDuration: 60 minutes",
+    "Exercises:",
+    "1.\tSquat",
+    "•\tSet 1: 315 lb x 6 reps (RIR 1)",
+    "•\tSet 2: 335 lb x 4 reps (new best)",
+    "•\tNote: belt on set 2",
+    "2.\tPull-Up (Wide Grip)",
+    "•\tSet 1: 150 lb x 8 reps",
+    "•\tSet 2: not done",
+    "•\tNote: assisted; the weight is machine assistance, so lower is harder",
+    "3.\tStanding Calf Raise",
+    "•\tSet 1: 400 lb x 8 reps",
+    "Notes: slept 6h",
   ].join("\n"));
-  assert.match(t, /^Workout log from my Min-Max Program app/);
-  assert.match(t, /Units: lb\./);
 });
 
 test("coach text: oldest first, skips, swaps, deload and in-progress workouts", () => {
   const t = coachText(program, sample(), OPTS);
-  const heads = t.split("\n").filter((l) => l.startsWith("==="));
-  assert.deepEqual(heads, [
-    "=== Tue, Oct 6, 2026 · Week 6 of 12 (Block 1) · Full Body ===",
-    "=== Thu, Oct 8, 2026 · Week 6 of 12 (Block 1) · Upper ===",
-    "=== Mon, Oct 19, 2026 · Week 7 of 12 (Deload Week) · Arms/Delts ===",
-  ]);
-  assert.match(t, /2\. Assisted Pull-Up: skipped/);
-  assert.match(t, /3\. Cable Y-Raise \(swapped in for Incline DB Y-Raise\)/);
-  assert.match(t, /In progress \(not finished yet\)/);
-  assert.match(t, /Deload week: loads were reduced on purpose\./);
-  assert.match(t, /Set 2: 35 lb x 7 \(entered, not marked done\)/);
-  assert.match(t, /2\. Dead Hang \(optional\) · plan 2 x max hold, rest 2-3 min\n   Set 1: 45 s\n   Set 2: not done/);
-  assert.match(t, /Pull-Up \(Wide Grip\)[^\n]*\n   Set 1: 150 lb x 8/, "not assisted unless ticked");
+  const blocks = t.split("\n\n");
+  assert.deepEqual(blocks.map((b) => b.split("\n")[0]), ["Full Body (Week 6 of 12)", "Upper (Week 6 of 12)", "Arms/Delts (Week 7 of 12, Deload Week)"]);
+  assert.match(blocks[1], /2\.\tAssisted Pull-Up\n•\tSkipped\n3\./, "skipped, with no assistance note");
+  assert.match(blocks[1], /3\.\tCable Y-Raise\n•\tSet 1: not done\n•\tNote: swapped in for Incline DB Y-Raise/);
+  assert.match(blocks[2], /•\tDuration: in progress \(not finished yet\)/);
+  assert.match(blocks[2], /•\tSet 2: 35 lb x 7 reps \(not marked done\)/);
+  assert.match(blocks[2], /2\.\tDead Hang\n•\tSet 1: 45 seconds\n•\tSet 2: not done$/);
+  assert.match(blocks[0], /2\.\tPull-Up \(Wide Grip\)\n•\tSet 1: 150 lb x 8 reps\n•\tSet 2: not done\n3\./, "not assisted unless ticked");
+});
+
+test("coach text: drop sets and other last-set techniques are noted under the exercise", () => {
+  const p = JSON.parse(JSON.stringify(program));
+  p.days[0].exercises[0].tech[7] = "Two Drop Sets (~25% per)";
+  const s = session(8, 0, [[[315, 7], [315, 6]]]);
+  assert.match(coachText(p, [s], OPTS), /•\tSet 2: 315 lb x 6 reps\n•\tNote: planned last-set Two Drop Sets \(~25% per\), not done/);
+  s.ex[0].tech = true;
+  assert.match(coachText(p, [s], OPTS), /•\tNote: last set: Two Drop Sets \(~25% per\)/);
 });
 
 test("coach text: set wording for each kind of exercise", () => {
   const def = { timed: false }, timed = { timed: true };
-  assert.equal(coachSetText({ w: "100", r: "8", rir: "2" }, def, "Assisted Dip", "lb"), "100 lb assistance x 8 @ RIR 2");
-  assert.equal(coachSetText({ w: "", r: "12" }, def, "Push-Up", "lb"), "bodyweight x 12");
-  assert.equal(coachSetText({ w: "22.5", r: "10" }, def, "DB Curl", "kg"), "22.5 kg x 10");
-  assert.equal(coachSetText({ w: "10", r: "30" }, timed, "Dead Hang", "lb"), "30 s with 10 lb added");
+  assert.equal(coachSetText({ w: "100", r: "8", rir: "2" }, def, "lb"), "100 lb x 8 reps (RIR 2)");
+  assert.equal(coachSetText({ w: "", r: "12" }, def, "lb"), "Bodyweight x 12 reps");
+  assert.equal(coachSetText({ w: "22.5", r: "10", pr: true }, def, "kg"), "22.5 kg x 10 reps (new best)");
+  assert.equal(coachSetText({ w: "10", r: "30" }, timed, "lb"), "30 seconds with 10 lb added");
 });
 
 test("coach text: no workouts, deleted ones are left out", () => {
   const gone = { ...session(1, 0, [[[100, 8]]]), deleted: true };
-  assert.match(coachText(program, [gone], OPTS), /No workouts in this range\./);
+  assert.equal(coachText(program, [gone], OPTS), "No workouts in this range.");
 });
 
 test("coach text is read-only", () => {
@@ -97,8 +101,8 @@ test("long workouts: the fix can be turned off or set to another length", () => 
 test("long workouts: the coach text shows 45 min and says what was logged, stored times untouched", () => {
   const s = deepFreeze(lasting(192));
   const t = coachText(program, [s], OPTS);
-  assert.match(t, /· 45 min \(adjusted: the app logged 3h 12m, Finish was probably tapped late\) ·/);
-  assert.match(coachText(program, [lasting(50)], OPTS), /· 50 min · /);
-  assert.match(coachText(program, [s], { ...OPTS, longFix: { on: false } }), /· 3h 12m · /);
+  assert.match(t, /•\tDuration: 45 minutes \(adjusted; the app logged 192 minutes because Finish was probably tapped late\)\n/);
+  assert.match(coachText(program, [lasting(50)], OPTS), /•\tDuration: 50 minutes\n/);
+  assert.match(coachText(program, [s], { ...OPTS, longFix: { on: false } }), /•\tDuration: 192 minutes\n/);
   assert.equal(s.finishedAt - s.startedAt, 192 * 60000);
 });
