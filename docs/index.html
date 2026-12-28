@@ -226,6 +226,10 @@ nav.tabs a[aria-current="page"] svg { stroke: var(--sage-strong); }
 .prose p, .prose ul { margin: 0; }
 .prose ul { padding-left: 18px; display: grid; gap: 4px; }
 .toast { position: fixed; left: 50%; top: calc(env(safe-area-inset-top, 0px) + 64px); transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 10px 16px; border-radius: 10px; z-index: 40; font-weight: 600; font-size: 14px; max-width: calc(100% - 32px); }
+.pump { position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; padding: 24px 16px; background: rgb(0 0 0 / .55); }
+.pump .box { width: min(420px, 100%); background: var(--surface); color: var(--ink); border-radius: 16px; padding: 22px 20px 18px; display: grid; gap: 12px; box-shadow: 0 16px 48px rgb(0 0 0 / .3); }
+.pump h2 { margin: 0; font: 800 30px/1.05 var(--display); text-transform: uppercase; letter-spacing: .01em; }
+.pump p { margin: 0; font-size: 16px; line-height: 1.45; color: var(--muted); }
 .plrow { display: flex; justify-content: space-between; gap: 10px; padding: 6px 0; border-top: 1px solid var(--line); font-size: 14px; }
 .plrow:first-of-type { border-top: 0; }
 .plrow b { font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -903,6 +907,26 @@ function startSession(w, d) {
   state.sessions[s.id] = s;
   persist(s);
   go("workout", s.id);
+  pumpUp(w);
+}
+// A reminder when you start a workout. Shown once per start, never on reload; nothing is saved.
+const PUMP = {
+  hard: ["Growth only happens when it hurts", "The last few reps of every set, the ones that burn, are where the muscle gets built. Don't stop when it gets hard: that's where the set starts working. Hit your RIR target on every working set."],
+  deload: ["Deload week", "No grinding today. Stop 1-3 reps short of failure so you recover, and the hard sets in the next block pay off."],
+  intro: ["Intro week", "Learn the movements and find your weights. Stop a few reps shy of failure this week. The sets that hurt start next week."],
+};
+function pumpUp(w) {
+  const old = $(".pump"); if (old) old.remove();
+  const info = weekInfo(w) || {};
+  const [title, text] = deloadIsWeek(P, w) ? PUMP.deload : /intro/i.test(info.label || "") ? PUMP.intro : PUMP.hard;
+  const el = document.createElement("div");
+  el.className = "pump";
+  el.innerHTML = '<div class="box" role="dialog" aria-modal="true" aria-labelledby="pump-t"><h2 id="pump-t">' + esc(title) + "</h2><p>" + esc(text) + "</p>" +
+    '<button type="button" class="btn primary block" data-pump="go">Let\'s go</button></div>';
+  const close = () => el.remove();
+  el.addEventListener("click", (e) => { if (e.target === el || e.target.closest("[data-pump]")) close(); });
+  document.body.appendChild(el);
+  el.querySelector("[data-pump]").focus();
 }
 // Move a workout to another day of the same week. Sets already logged for an
 // exercise the new day also has (same lift or one of its swaps) come along.

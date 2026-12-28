@@ -1,5 +1,5 @@
 // Offline support: serve the app from the cache, refresh the cache in the background.
-const CACHE = "minmax-36e035cfeb";
+const CACHE = "minmax-7066e0d873";
 const SHELL = ["./", "./index.html", "./manifest.webmanifest", "./vendor/xlsx.full.min.js",
   "./icons/icon-180.png", "./icons/icon-192.png", "./icons/icon-512.png"];
 

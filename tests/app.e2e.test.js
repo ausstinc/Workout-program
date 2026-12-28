@@ -69,6 +69,12 @@ async function seed(page, url, sessions) {
 const scriptsOf = (html) => [...html.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/g)].map((m) => m[1]).join("\n");
 const NEW_SCRIPTS = scriptsOf(fs.readFileSync(path.join(NEW, "index.html"), "utf8"));
 const onNewBuild = (page) => page.evaluate(() => [...document.scripts].filter((s) => !s.src).map((s) => s.textContent).join("\n")).then((t) => t === NEW_SCRIPTS);
+// Tap Start, then close the reminder that pops up (older builds don't have one).
+async function start(page, w, d) {
+  await page.click('[data-act=start][data-w="' + w + '"][data-d="' + d + '"]');
+  const go = await page.waitForSelector("[data-pump]", { timeout: 1500 }).catch(() => null);
+  if (go) { await go.click(); await page.waitForSelector(".pump", { state: "detached" }); }
+}
 const stored = (page) => page.evaluate(() => JSON.parse(localStorage.getItem("minmax.v1")));
 const values = (page) => page.$$eval("#main input, #main textarea:not(#coachbox)", (els) => els.map((e) => [e.id, e.type === "checkbox" ? e.checked : e.value]));
 
@@ -76,7 +82,7 @@ const values = (page) => page.$$eval("#main input, #main textarea:not(#coachbox)
 async function logHalfAWorkout(page) {
   await page.click("[data-tab=program]");
   await page.click('[data-act=week][data-w="6"]');
-  await page.click('[data-act=start][data-w="6"][data-d="3"]');
+  await start(page, 6, 3);
   await page.fill("#w-0-0", "150"); await page.fill("#r-0-0", "9"); await page.fill("#q-0-0", "1");
   await page.click('#ex-0 [data-act=done][data-s="0"]');
   await page.fill("#w-0-1", "150"); await page.fill("#r-0-1", "8"); // typed, not ticked yet
@@ -142,7 +148,7 @@ test("deload week: banner, a hint on every exercise, nothing filled in", async (
   await seed(page, srv.url, history);
   await page.click("[data-tab=program]");
   await page.click('[data-act=week][data-w="7"]');
-  await page.click('[data-act=start][data-w="7"][data-d="0"]');
+  await start(page, 7, 0);
 
   assert.equal((await page.textContent(".tech.banner")).trim(), "Deload week: same exercises, stop 1-3 reps short of failure, no extra sets.");
   const hints = await page.$$eval("[data-deload]", (els) => els.map((e) => e.textContent));
@@ -218,7 +224,7 @@ test("after the deload week, suggestions use the last normal week, not the deloa
   await seed(page, srv.url, history);
   await page.click("[data-tab=program]");
   await page.click('[data-act=week][data-w="8"]');
-  await page.click('[data-act=start][data-w="8"][data-d="0"]');
+  await start(page, 8, 0);
 
   assert.equal(await page.$$eval("[data-deload], .tech.banner", (els) => els.length), 0, "no deload hints in week 8");
   const hint = (i) => page.textContent("#ex-" + i + " .hint");
@@ -252,7 +258,7 @@ test("assisted exercises progress by taking assistance away in normal weeks", as
   await seed(page, srv.url, history);
   await page.click("[data-tab=program]");
   await page.click('[data-act=week][data-w="8"]');
-  await page.click('[data-act=start][data-w="8"][data-d="0"]');
+  await start(page, 8, 0);
   const hint = (i) => page.textContent("#ex-" + i + " .hint");
 
   // Plain "Pull-Up": treated as added weight until you say it's assistance.
@@ -413,7 +419,7 @@ test("plate loading: a panel on plate-loaded exercises and a calculator on the G
   // A new workout: plates for the greyed-out suggestion, then for what you type.
   await page.click("[data-tab=program]");
   await page.click('[data-act=week][data-w="8"]');
-  await page.click('[data-act=start][data-w="8"][data-d="0"]');
+  await start(page, 8, 0);
   await page.click('details[data-pl="0"] > summary');
   assert.deepEqual(await rows(0), ["Set 1 · 315 lb45 + 45 + 45 per side", "Set 2 · 335 lb45 + 45 + 45 + 10 per side"]);
   await page.fill("#w-0-0", "275"); await page.fill("#w-0-1", "275");
@@ -449,5 +455,44 @@ test("plate loading: a panel on plate-loaded exercises and a calculator on the G
 
   const after = await stored(page);
   for (const id of Object.keys(history)) assert.deepEqual(after.sessions[id], before.sessions[id], "session " + id + " unchanged");
+  assert.deepEqual(errors, []);
+});
+
+test("starting a workout shows the growth reminder once; nothing is saved", async () => {
+  const srv = await serve(NEW);
+  const { page, errors } = await open(srv);
+  await seed(page, srv.url, deloadHistory());
+  await page.click("[data-tab=program]");
+  await page.click('[data-act=week][data-w="8"]');
+  const before = await stored(page);
+  await page.click('[data-act=start][data-w="8"][data-d="0"]');
+  await page.waitForSelector(".pump");
+  assert.equal(await page.textContent("#pump-t"), "Growth only happens when it hurts");
+  assert.match(await page.textContent(".pump p"), /The last few reps of every set, the ones that burn, are where the muscle gets built\./);
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.pump), "go", "the button has focus");
+  const live = Object.values((await stored(page)).sessions).filter((s) => s.status === "active");
+  assert.equal(live.length, 1, "the workout started underneath");
+  await page.click("[data-pump]");
+  assert.equal(await page.$(".pump"), null);
+  await page.fill("#w-0-0", "315"); // the workout is usable once it's closed
+  await page.reload();
+  await page.waitForSelector("#w-0-0");
+  assert.equal(await page.$(".pump"), null, "no reminder when the app reopens mid-workout");
+  const after = await stored(page);
+  assert.deepEqual(Object.keys(after.settings).sort(), Object.keys(before.settings).sort(), "nothing new in settings");
+
+  // Deload and intro weeks get the matching message instead.
+  await page.goto(srv.url + "#program");
+  await page.click('[data-act=week][data-w="7"]');
+  await page.click('[data-act=start][data-w="7"][data-d="1"]');
+  await page.waitForSelector(".pump");
+  assert.equal(await page.textContent("#pump-t"), "Deload week");
+  await page.click(".pump", { position: { x: 5, y: 5 } }); // tapping outside closes it too
+  assert.equal(await page.$(".pump"), null);
+  await page.goto(srv.url + "#program");
+  await page.click('[data-act=week][data-w="1"]');
+  await page.click('[data-act=start][data-w="1"][data-d="0"]');
+  await page.waitForSelector(".pump");
+  assert.equal(await page.textContent("#pump-t"), "Intro week");
   assert.deepEqual(errors, []);
 });
