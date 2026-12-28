@@ -290,28 +290,25 @@ test("copy for my coach: one workout or a range, as plain text, nothing saved", 
   await page.waitForFunction(() => !document.querySelector("#coachbox").hidden);
   const one = await page.evaluate(() => navigator.clipboard.readText());
   assert.equal(await page.inputValue("#coachbox"), one, "the same text is shown on screen");
-  assert.match(one, /^Workout log from my Min-Max Program app/);
-  assert.equal(one.split("\n").filter((l) => l.startsWith("===")).length, 1);
-  assert.match(one, /Week 6 of 12 \(Block 1\) · Full Body ===/);
-  assert.match(one, /1\. Squat \(Your Choice\) · plan 2 x 6-8 @ RIR 1\/0, rest 2-3 min\n   Set 1: 315 lb x 6\n   Set 2: 335 lb x 4\n   Note: belt on set 2/);
-  assert.match(one, /2\. Pull-Up \(Wide Grip\)[^\n]*\n   Set 1: not done/);
-  assert.match(one, /Workout notes: slept 6h/);
+  assert.match(one, /^Full Body \(Week 6 of 12\)\n•\tDate: \d{4}-\d{2}-\d{2}\n•\tStart Time: \d{2}:\d{2} (AM|PM)\n•\tDuration: 60 minutes\nExercises:\n/);
+  assert.equal(one.split("\n\n").length, 1, "one workout");
+  assert.match(one, /1\.\tSquat\n•\tSet 1: 315 lb x 6 reps\n•\tSet 2: 335 lb x 4 reps\n•\tNote: belt on set 2\n/);
+  assert.match(one, /2\.\tPull-Up \(Wide Grip\)\n•\tSet 1: not done/);
+  assert.match(one, /\nNotes: slept 6h$/);
 
   // From History: everything, oldest first.
   await page.goto(srv.url + "#history");
   await page.click("[data-act=coach][data-r=all]");
   await page.waitForFunction(() => !document.querySelector("#coachbox").hidden);
   const all = await page.evaluate(() => navigator.clipboard.readText());
-  const heads = all.split("\n").filter((l) => l.startsWith("==="));
-  assert.equal(heads.length, 5);
-  assert.match(heads[0], /Week 5 of 12/);
-  assert.match(heads[4], /Week 6 of 12 \(Block 1\) · Arms\/Delts/);
-  assert.match(all, /Set 1: 100 lb assistance x 7/);
-  assert.match(all, /Set 1: 45 s/);
+  const heads = all.split("\n\n").map((b) => b.split("\n")[0]);
+  assert.deepEqual(heads, ["Full Body (Week 5 of 12)", "Full Body (Week 6 of 12)", "Upper (Week 6 of 12)", "Lower (Week 6 of 12)", "Arms/Delts (Week 6 of 12)"]);
+  assert.match(all, /2\.\tAssisted Pull-Up\n•\tSet 1: 100 lb x 7 reps\n•\tSet 2: 100 lb x 6 reps\n•\tNote: assisted; the weight is machine assistance, so lower is harder/);
+  assert.match(all, /2\.\tDead Hang\n•\tSet 1: 45 seconds\n•\tSet 2: 40 seconds/);
 
   await page.click("[data-act=coach][data-r=last]");
-  await page.waitForFunction(() => document.querySelector("#coachbox").value.includes("Arms/Delts"));
-  assert.equal((await page.inputValue("#coachbox")).split("\n").filter((l) => l.startsWith("===")).length, 1);
+  await page.waitForFunction(() => document.querySelector("#coachbox").value.startsWith("Arms/Delts"));
+  assert.equal((await page.inputValue("#coachbox")).split("\n\n").length, 1);
 
   assert.deepEqual(await stored(page), before, "copying never changes stored data");
   assert.deepEqual(errors, []);

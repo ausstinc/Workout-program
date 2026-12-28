@@ -2,11 +2,6 @@
 // Pure functions: they only read sessions, never change them.
 // Inlined into the app by scripts/build.py; also loaded by the tests.
 
-const COACH_INTRO = [
-  "Workout log from my Min-Max Program app (Jeff Nippard, 4x/week, 12 weeks).",
-  "RIR = reps in reserve (0 = to failure). \"Plan\" is what the program prescribed for that session.",
-];
-
 // Forgot to tap Finish? A finished workout longer than factor x suggested minutes counts as the baseline.
 // Only what's shown changes: the stored start and finish times are never touched.
 const LONG_WORKOUT = { suggestedMins: 45, factor: 1.5, baselineMins: 45 };
@@ -17,89 +12,75 @@ function workoutDuration(s, fix) {
   const adjusted = f.on !== false && rawMins > f.suggestedMins * f.factor;
   return { mins: adjusted ? f.baselineMins : rawMins, rawMins, adjusted };
 }
-function coachDurText(m) { return m >= 90 ? Math.floor(m / 60) + "h " + (m % 60) + "m" : m + " min"; }
-
 function coachNum(v) { return v === "" || v == null || isNaN(+v) ? null : +v; }
 function coachW(w) { return String(Math.round(w * 100) / 100); }
 function coachIsAssisted(name, assisted) { return /assist/i.test(name) || !!(assisted || {})[name]; }
+// "Squat (Your Choice)" -> "Squat", "Dead Hang (optional)" -> "Dead Hang"; other details stay.
+function coachExName(name) { return name.replace(/\s*\((your choice|optional)\)/gi, "").trim(); }
 
 function coachWeekText(program, week) {
   const n = program.weeks.length, info = program.weeks[week - 1] || {};
-  return "Week " + week + " of " + n + (info.label ? " (" + info.label + ")" : info.block ? " (Block " + info.block + ")" : "");
+  return "Week " + week + " of " + n + (info.label && /deload/i.test(info.label) ? ", " + info.label : "");
+}
+function coachDate(t, opts) {
+  const f = { year: "numeric", month: "2-digit", day: "2-digit" };
+  if (opts.timeZone) f.timeZone = opts.timeZone;
+  return new Intl.DateTimeFormat("en-CA", f).format(new Date(t)); // YYYY-MM-DD
+}
+function coachTime(t, opts) {
+  const f = { hour: "2-digit", minute: "2-digit", hour12: true };
+  if (opts.timeZone) f.timeZone = opts.timeZone;
+  return new Intl.DateTimeFormat("en-US", f).format(new Date(t)); // HH:MM AM/PM
 }
 
-// One set as text, e.g. "315 lb x 6 @ RIR 1", "100 lb assistance x 8", "bodyweight x 10", "45 s".
-function coachSetText(t, def, name, unit, assisted) {
+// One set, e.g. "315 lb x 6 reps (RIR 1)", "Bodyweight x 12 reps", "45 seconds".
+function coachSetText(t, def, unit) {
   const w = coachNum(t.w), r = coachNum(t.r), q = String(t.rir ?? "").trim();
   let s;
-  if (def.timed) s = (r != null ? r + " s" : "? s") + (w ? " with " + coachW(w) + " " + unit + " added" : "");
-  else {
-    const load = w == null || w === 0 ? "bodyweight" : coachW(w) + " " + unit + (coachIsAssisted(name, assisted) ? " assistance" : "");
-    s = load + " x " + (r != null ? r : "?");
-  }
-  if (q !== "") s += " @ RIR " + q;
-  if (t.pr) s += " (new best)";
-  return s;
+  if (def.timed) s = (r != null ? r : "?") + " seconds" + (w ? " with " + coachW(w) + " " + unit + " added" : "");
+  else s = (w == null || w === 0 ? "Bodyweight" : coachW(w) + " " + unit) + " x " + (r != null ? r : "?") + " reps";
+  const extra = [];
+  if (q !== "") extra.push("RIR " + q);
+  if (t.pr) extra.push("new best");
+  return s + (extra.length ? " (" + extra.join(", ") + ")" : "");
 }
 
 function coachSessionText(program, s, opts = {}) {
   const unit = opts.unit || "lb", day = program.days[s.day];
-  const dfmt = { weekday: "short", month: "short", day: "numeric", year: "numeric" };
-  if (opts.timeZone) dfmt.timeZone = opts.timeZone;
-  const tfmt = { hour: "numeric", minute: "2-digit" };
-  if (opts.timeZone) tfmt.timeZone = opts.timeZone;
-  const start = new Date(s.startedAt);
-  const lines = [];
-  lines.push("=== " + start.toLocaleDateString(opts.locale, dfmt) + " · " + coachWeekText(program, s.week) + " · " + day.name + " ===");
-
-  let done = 0, planned = 0, vol = 0, prs = 0;
-  s.ex.forEach((x, i) => {
-    if (x.skipped) return;
-    planned += day.exercises[i].sets;
-    x.sets.forEach((t) => {
-      if (!t.done) return;
-      done++;
-      if (t.pr) prs++;
-      if (!day.exercises[i].timed && !coachIsAssisted(x.name, opts.assisted)) vol += (coachNum(t.w) || 0) * (coachNum(t.r) || 0);
-    });
-  });
+  const lines = [day.name + " (" + coachWeekText(program, s.week) + ")"];
+  lines.push("•\tDate: " + coachDate(s.startedAt, opts));
+  lines.push("•\tStart Time: " + coachTime(s.startedAt, opts));
   const d = workoutDuration(s, opts.longFix);
-  const status = s.status === "done" ? "Finished" : "In progress (not finished yet)";
-  lines.push(status + " · started " + start.toLocaleTimeString(opts.locale, tfmt) + (d && d.mins > 0 ? " · " + coachDurText(d.mins) + (d.adjusted ? " (adjusted: the app logged " + coachDurText(d.rawMins) + ", Finish was probably tapped late)" : "") : "") +
-    " · " + done + " of " + planned + " sets done" + (vol ? " · volume " + Math.round(vol).toLocaleString("en-US") + " " + unit : "") +
-    (prs ? " · " + prs + " new best" + (prs > 1 ? "s" : "") : ""));
-  if (/deload/i.test((program.weeks[s.week - 1] || {}).label || "")) lines.push("Deload week: loads were reduced on purpose.");
-
+  lines.push("•\tDuration: " + (!d ? "in progress (not finished yet)"
+    : d.mins + " minutes" + (d.adjusted ? " (adjusted; the app logged " + d.rawMins + " minutes because Finish was probably tapped late)" : "")));
+  lines.push("Exercises:");
   s.ex.forEach((x, i) => {
     const def = day.exercises[i];
-    const rir = (def.rir && def.rir[s.week - 1]) || [];
     const tech = def.tech && def.tech[s.week - 1];
-    let head = (i + 1) + ". " + x.name + (x.name !== def.name ? " (swapped in for " + def.name + ")" : "");
-    if (x.skipped) { lines.push(head + ": skipped"); if (x.note) lines.push("   Note: " + x.note); return; }
-    head += " · plan " + def.sets + " x " + (def.timed ? "max hold" : def.reps) + (rir.length && !def.timed ? " @ RIR " + rir.join("/") : "") + (def.rest ? ", rest " + def.rest : "");
-    lines.push(head);
-    if (coachIsAssisted(x.name, opts.assisted) && !def.timed) lines.push("   (assisted: the load is help from the machine, so lower is harder)");
-    x.sets.forEach((t, k) => {
+    lines.push((i + 1) + ".\t" + coachExName(x.name));
+    if (x.skipped) lines.push("•\tSkipped");
+    else x.sets.forEach((t, k) => {
       const typed = coachNum(t.w) != null || coachNum(t.r) != null;
-      if (t.done) lines.push("   Set " + (k + 1) + ": " + coachSetText(t, def, x.name, unit, opts.assisted));
-      else if (typed) lines.push("   Set " + (k + 1) + ": " + coachSetText(t, def, x.name, unit, opts.assisted) + " (entered, not marked done)");
-      else lines.push("   Set " + (k + 1) + ": not done");
+      lines.push("•\tSet " + (k + 1) + ": " + (t.done ? coachSetText(t, def, unit) : typed ? coachSetText(t, def, unit) + " (not marked done)" : "not done"));
     });
-    if (tech) lines.push("   Last-set technique: " + tech + (x.tech ? " (done)" : " (not marked done)"));
-    if (x.note) lines.push("   Note: " + x.note);
+    const notes = [];
+    if (x.name !== def.name) notes.push("swapped in for " + coachExName(def.name));
+    if (!def.timed && !x.skipped && coachIsAssisted(x.name, opts.assisted)) notes.push("assisted; the weight is machine assistance, so lower is harder");
+    if (tech && !x.skipped) notes.push(x.tech ? "last set: " + tech : "planned last-set " + tech + ", not done");
+    if (x.note) notes.push(x.note);
+    notes.forEach((n) => lines.push("•\tNote: " + n));
   });
-  if (s.notes) lines.push("Workout notes: " + s.notes);
+  if (s.notes) lines.push("Notes: " + s.notes);
   return lines.join("\n");
 }
 
 // sessions: list of stored sessions; returns the whole paste, oldest first.
 function coachText(program, sessions, opts = {}) {
   const list = sessions.filter((s) => s && !s.deleted).slice().sort((a, b) => a.startedAt - b.startedAt);
-  const intro = COACH_INTRO.concat(["Units: " + (opts.unit || "lb") + "."]);
-  if (!list.length) return intro.concat(["", "No workouts in this range."]).join("\n");
-  return intro.concat([""], list.map((s) => coachSessionText(program, s, opts)).join("\n\n")).join("\n");
+  if (!list.length) return "No workouts in this range.";
+  return list.map((s) => coachSessionText(program, s, opts)).join("\n\n");
 }
 
 if (typeof module !== "undefined") {
-  module.exports = { coachText, coachSessionText, coachSetText, coachWeekText, workoutDuration, LONG_WORKOUT };
+  module.exports = { coachText, coachSessionText, coachSetText, coachWeekText, coachExName, workoutDuration, LONG_WORKOUT };
 }
