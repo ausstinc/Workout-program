@@ -27,6 +27,15 @@ function coachDate(t, opts) {
   if (opts.timeZone) f.timeZone = opts.timeZone;
   return new Intl.DateTimeFormat("en-CA", f).format(new Date(t)); // YYYY-MM-DD
 }
+// The workout's name for the coach, e.g. "Arms/Delts Week 8 12-10" (month-day it was done).
+function coachWorkoutName(program, s, opts = {}) {
+  const f = { month: "numeric", day: "numeric" };
+  if (opts.timeZone) f.timeZone = opts.timeZone;
+  const parts = new Intl.DateTimeFormat("en-US", f).formatToParts(new Date(s.startedAt));
+  const md = parts.find((p) => p.type === "month").value + "-" + parts.find((p) => p.type === "day").value;
+  const label = (program.weeks[s.week - 1] || {}).label || "";
+  return program.days[s.day].name + " Week " + s.week + " " + md + (/deload/i.test(label) ? " (" + label + ")" : "");
+}
 function coachTime(t, opts) {
   const f = { hour: "2-digit", minute: "2-digit", hour12: true };
   if (opts.timeZone) f.timeZone = opts.timeZone;
@@ -47,7 +56,7 @@ function coachSetText(t, def, unit) {
 
 function coachSessionText(program, s, opts = {}) {
   const unit = opts.unit || "lb", day = program.days[s.day];
-  const lines = [day.name + " (" + coachWeekText(program, s.week) + ")"];
+  const lines = [coachWorkoutName(program, s, opts)];
   lines.push("•\tDate: " + coachDate(s.startedAt, opts));
   lines.push("•\tStart Time: " + coachTime(s.startedAt, opts));
   const d = workoutDuration(s, opts.longFix);
@@ -82,5 +91,5 @@ function coachText(program, sessions, opts = {}) {
 }
 
 if (typeof module !== "undefined") {
-  module.exports = { coachText, coachSessionText, coachSetText, coachWeekText, coachExName, workoutDuration, LONG_WORKOUT };
+  module.exports = { coachText, coachSessionText, coachSetText, coachWeekText, coachExName, coachWorkoutName, workoutDuration, LONG_WORKOUT };
 }

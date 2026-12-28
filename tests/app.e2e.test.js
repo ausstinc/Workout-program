@@ -301,7 +301,7 @@ test("copy for my coach: one workout or a range, as plain text, nothing saved", 
   await page.waitForFunction(() => !document.querySelector("#coachbox").hidden);
   const one = await page.evaluate(() => navigator.clipboard.readText());
   assert.equal(await page.inputValue("#coachbox"), one, "the same text is shown on screen");
-  assert.match(one, /^Full Body \(Week 6 of 12\)\n•\tDate: \d{4}-\d{2}-\d{2}\n•\tStart Time: \d{2}:\d{2} (AM|PM)\n•\tDuration: 60 minutes\nExercises:\n/);
+  assert.match(one, /^Full Body Week 6 \d{1,2}-\d{1,2}\n•\tDate: \d{4}-\d{2}-\d{2}\n•\tStart Time: \d{2}:\d{2} (AM|PM)\n•\tDuration: 60 minutes\nExercises:\n/);
   assert.equal(one.split("\n\n").length, 1, "one workout");
   assert.match(one, /1\.\tSquat\n•\tSet 1: 315 lb x 6 reps\n•\tSet 2: 335 lb x 4 reps\n•\tNote: belt on set 2\n/);
   assert.match(one, /2\.\tPull-Up \(Wide Grip\)\n•\tSet 1: not done/);
@@ -313,7 +313,7 @@ test("copy for my coach: one workout or a range, as plain text, nothing saved", 
   await page.waitForFunction(() => !document.querySelector("#coachbox").hidden);
   const all = await page.evaluate(() => navigator.clipboard.readText());
   const heads = all.split("\n\n").map((b) => b.split("\n")[0]);
-  assert.deepEqual(heads, ["Full Body (Week 5 of 12)", "Full Body (Week 6 of 12)", "Upper (Week 6 of 12)", "Lower (Week 6 of 12)", "Arms/Delts (Week 6 of 12)"]);
+  assert.deepEqual(heads.map((h) => h.replace(/ \d{1,2}-\d{1,2}$/, "")), ["Full Body Week 5", "Full Body Week 6", "Upper Week 6", "Lower Week 6", "Arms/Delts Week 6"]);
   assert.match(all, /2\.\tAssisted Pull-Up\n•\tSet 1: 100 lb x 7 reps\n•\tSet 2: 100 lb x 6 reps\n•\tNote: assisted; the weight is machine assistance, so lower is harder/);
   assert.match(all, /2\.\tDead Hang\n•\tSet 1: 45 seconds\n•\tSet 2: 40 seconds/);
 
@@ -513,7 +513,7 @@ test("finishing a workout copies its coach summary", async () => {
   await page.click("[data-act=finish]");
   await page.waitForFunction(() => /Coach summary copied/.test((document.querySelector(".toast") || {}).textContent || ""));
   const text = await page.evaluate(() => navigator.clipboard.readText());
-  assert.match(text, /^Full Body \(Week 8 of 12\)\n•\tDate: /);
+  assert.match(text, /^Full Body Week 8 \d{1,2}-\d{1,2}\n•\tDate: /);
   assert.match(text, /1\.\tSquat\n•\tSet 1: 315 lb x 7 reps \(new best\)\n•\tSet 2: not done\n•\tNote: felt strong/);
   assert.equal(text.split("\n\n").length, 1, "just the workout you finished");
   const done = Object.values((await stored(page)).sessions).filter((s) => s.week === 8 && s.status === "done");

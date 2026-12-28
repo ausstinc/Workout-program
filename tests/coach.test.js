@@ -20,7 +20,7 @@ function sample() {
 test("coach text: the coach's layout for a full workout", () => {
   const t = coachText(program, sample(), { ...OPTS, assisted: { "Pull-Up (Wide Grip)": true } });
   assert.equal(t.split("\n\n")[0], [
-    "Full Body (Week 6 of 12)",
+    "Full Body Week 6 10-6",
     "•\tDate: 2026-10-06",
     "•\tStart Time: 05:00 PM",
     "•\tDuration: 60 minutes",
@@ -42,7 +42,7 @@ test("coach text: the coach's layout for a full workout", () => {
 test("coach text: oldest first, skips, swaps, deload and in-progress workouts", () => {
   const t = coachText(program, sample(), OPTS);
   const blocks = t.split("\n\n");
-  assert.deepEqual(blocks.map((b) => b.split("\n")[0]), ["Full Body (Week 6 of 12)", "Upper (Week 6 of 12)", "Arms/Delts (Week 7 of 12, Deload Week)"]);
+  assert.deepEqual(blocks.map((b) => b.split("\n")[0]), ["Full Body Week 6 10-6", "Upper Week 6 10-8", "Arms/Delts Week 7 10-19 (Deload Week)"]);
   assert.match(blocks[1], /2\.\tAssisted Pull-Up\n•\tSkipped\n3\./, "skipped, with no assistance note");
   assert.match(blocks[1], /3\.\tCable Y-Raise\n•\tSet 1: not done\n•\tNote: swapped in for Incline DB Y-Raise/);
   assert.match(blocks[2], /•\tDuration: in progress \(not finished yet\)/);
@@ -105,4 +105,12 @@ test("long workouts: the coach text shows 45 min and says what was logged, store
   assert.match(coachText(program, [lasting(50)], OPTS), /•\tDuration: 50 minutes\n/);
   assert.match(coachText(program, [s], { ...OPTS, longFix: { on: false } }), /•\tDuration: 192 minutes\n/);
   assert.equal(s.finishedAt - s.startedAt, 192 * 60000);
+});
+
+test("coach text: the workout name is the day, week and month-day", () => {
+  const { coachWorkoutName } = require("../src/coach.js");
+  const s = session(8, 3, [], { at: Date.UTC(2026, 11, 10, 18, 0) });
+  assert.equal(coachWorkoutName(program, s, OPTS), "Arms/Delts Week 8 12-10");
+  assert.equal(coachWorkoutName(program, session(1, 0, [], { at: Date.UTC(2026, 0, 5, 18, 0) }), OPTS), "Full Body Week 1 1-5");
+  assert.equal(coachWorkoutName(program, session(7, 1, [], { at: Date.UTC(2026, 10, 3, 18, 0) }), OPTS), "Upper Week 7 11-3 (Deload Week)");
 });
