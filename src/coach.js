@@ -7,6 +7,18 @@ const COACH_INTRO = [
   "RIR = reps in reserve (0 = to failure). \"Plan\" is what the program prescribed for that session.",
 ];
 
+// Forgot to tap Finish? A finished workout longer than factor x suggested minutes counts as the baseline.
+// Only what's shown changes: the stored start and finish times are never touched.
+const LONG_WORKOUT = { suggestedMins: 45, factor: 1.5, baselineMins: 45 };
+function workoutDuration(s, fix) {
+  if (!s || !s.finishedAt) return null;
+  const rawMins = Math.round((s.finishedAt - s.startedAt) / 60000);
+  const f = Object.assign({}, LONG_WORKOUT, fix || {});
+  const adjusted = f.on !== false && rawMins > f.suggestedMins * f.factor;
+  return { mins: adjusted ? f.baselineMins : rawMins, rawMins, adjusted };
+}
+function coachDurText(m) { return m >= 90 ? Math.floor(m / 60) + "h " + (m % 60) + "m" : m + " min"; }
+
 function coachNum(v) { return v === "" || v == null || isNaN(+v) ? null : +v; }
 function coachW(w) { return String(Math.round(w * 100) / 100); }
 function coachIsAssisted(name, assisted) { return /assist/i.test(name) || !!(assisted || {})[name]; }
@@ -51,9 +63,9 @@ function coachSessionText(program, s, opts = {}) {
       if (!day.exercises[i].timed && !coachIsAssisted(x.name, opts.assisted)) vol += (coachNum(t.w) || 0) * (coachNum(t.r) || 0);
     });
   });
-  const mins = s.finishedAt ? Math.round((s.finishedAt - s.startedAt) / 60000) : null;
+  const d = workoutDuration(s, opts.longFix);
   const status = s.status === "done" ? "Finished" : "In progress (not finished yet)";
-  lines.push(status + " · started " + start.toLocaleTimeString(opts.locale, tfmt) + (mins != null && mins > 0 ? " · " + mins + " min" : "") +
+  lines.push(status + " · started " + start.toLocaleTimeString(opts.locale, tfmt) + (d && d.mins > 0 ? " · " + coachDurText(d.mins) + (d.adjusted ? " (adjusted: the app logged " + coachDurText(d.rawMins) + ", Finish was probably tapped late)" : "") : "") +
     " · " + done + " of " + planned + " sets done" + (vol ? " · volume " + Math.round(vol).toLocaleString("en-US") + " " + unit : "") +
     (prs ? " · " + prs + " new best" + (prs > 1 ? "s" : "") : ""));
   if (/deload/i.test((program.weeks[s.week - 1] || {}).label || "")) lines.push("Deload week: loads were reduced on purpose.");
@@ -89,5 +101,5 @@ function coachText(program, sessions, opts = {}) {
 }
 
 if (typeof module !== "undefined") {
-  module.exports = { coachText, coachSessionText, coachSetText, coachWeekText };
+  module.exports = { coachText, coachSessionText, coachSetText, coachWeekText, workoutDuration, LONG_WORKOUT };
 }
