@@ -192,6 +192,8 @@ test("non-deload weeks look exactly the same as the build on main", { skip: !OLD
     const grab = async () => html.push((await page.innerHTML("#main")).replace(/id="elapsed">[^<]*</, 'id="elapsed"><').replace(/Started \d+ min ago/, "Started ago")
       // The assistance checkbox now shows on pull-up and dip cards in every week; nothing else may differ.
       .replace(/<label class="assistsw"[\s\S]*?<\/label>/g, "")
+      // The new Reopen button on finished workouts (tested separately).
+      .replace(/<button class="btn block" data-act="reopen">[^<]*<\/button>/, "").replace(' style="margin-top:8px">Back to history', ">Back to history")
       // Progress for assisted exercises now treats less help as better (tested separately).
       .replace(/<section class="card"><label class="field" for="pex">[\s\S]*?<\/section>/, "")
       .replace(/<tr><td>Assisted [\s\S]*?<\/tr>/g, "")
@@ -599,5 +601,58 @@ test("a skipped exercise can be unskipped, with anything logged kept", async () 
   await page.click("#ex-1 .row [data-act=skip]");
   await page.click("#ex-1 .unskip [data-act=skip]");
   assert.equal(Object.values((await stored(page)).sessions).find((s) => s.id === live.id).ex[1].skipped, false);
+  assert.deepEqual(errors, []);
+});
+
+test("a workout finished by accident can be reopened, with everything kept", async () => {
+  const srv = await serve(NEW);
+  const { page, errors } = await open(srv);
+  await seed(page, srv.url, deloadHistory());
+  await page.click("[data-tab=program]");
+  await page.click('[data-act=week][data-w="8"]');
+  await start(page, 8, 0);
+  await page.fill("#w-0-0", "315"); await page.fill("#r-0-0", "6");
+  await page.click('#ex-0 [data-act=done][data-s="0"]');
+  await page.fill("#snotes", "good session");
+  await page.waitForTimeout(50);
+  await page.click("[data-act=finish]"); // oops, one exercise to go
+  const id = Object.values((await stored(page)).sessions).find((s) => s.week === 8).id;
+  const finished = (await stored(page)).sessions[id];
+  assert.equal(finished.status, "done");
+
+  await page.goto(srv.url + "#w-" + id);
+  await page.click("[data-act=reopen]");
+  assert.equal(await page.textContent("[data-act=reopen]"), "Tap again to reopen", "asks for a second tap");
+  assert.equal((await stored(page)).sessions[id].status, "done", "nothing changes on the first tap");
+  await page.click("[data-act=reopen]");
+  const reopened = (await stored(page)).sessions[id];
+  assert.equal(reopened.status, "active");
+  assert.equal(reopened.finishedAt, null);
+  assert.equal(reopened.startedAt, finished.startedAt, "start time kept");
+  assert.deepEqual(reopened.ex, finished.ex, "every set and note kept");
+  assert.equal(reopened.notes, "good session");
+  assert.ok(await page.isVisible("[data-act=finish]"), "back to an in-progress workout");
+  assert.equal(await page.inputValue("#w-0-0"), "315");
+  await page.goto(srv.url + "#today");
+  assert.match(await page.textContent(".hero"), /In progress · Week 8/);
+
+  // Finishing again works as normal.
+  await page.goto(srv.url + "#w-" + id);
+  await page.fill("#w-1-0", "100"); await page.fill("#r-1-0", "8");
+  await page.click('#ex-1 [data-act=done][data-s="0"]');
+  await page.click("[data-act=finish]");
+  const done = (await stored(page)).sessions[id];
+  assert.equal(done.status, "done");
+  assert.ok(done.finishedAt >= finished.finishedAt);
+  assert.equal(done.ex[1].sets[0].done, true);
+
+  // Only one workout can be in progress at a time.
+  await page.goto(srv.url + "#program");
+  await page.click('[data-act=week][data-w="8"]');
+  await start(page, 8, 1);
+  await page.goto(srv.url + "#w-" + id);
+  await page.click("[data-act=reopen]"); await page.click("[data-act=reopen]");
+  assert.equal((await stored(page)).sessions[id].status, "done", "not reopened while another is in progress");
+  assert.match(await page.textContent(".toast"), /Finish or delete the workout in progress first/);
   assert.deepEqual(errors, []);
 });
