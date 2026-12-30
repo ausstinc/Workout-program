@@ -757,7 +757,8 @@ function viewWorkout() {
     '<textarea id="coachbox" class="coachbox" rows="8" readonly hidden aria-label="Text copied for your coach"></textarea></section>';
   h += s.status === "active"
     ? '<button class="btn primary block" data-act="finish">Finish workout</button>'
-    : '<button class="btn dark block" data-act="go" data-v="history">Back to history</button>';
+    : '<button class="btn block" data-act="reopen">Reopen workout (finished by accident)</button>' +
+      '<button class="btn dark block" data-act="go" data-v="history" style="margin-top:8px">Back to history</button>';
   return h;
 }
 
@@ -1180,7 +1181,18 @@ function importData(text) {
 }
 
 /* ---------- events ---------- */
-let delArm = null;
+let delArm = null, reopenArm = null;
+// Finished by accident: back to in progress with every set and note kept. The finish time is cleared,
+// so tapping Finish again records the real end.
+function reopenSession(s) {
+  const other = activeSession();
+  if (other && other.id !== s.id) { toast("Finish or delete the workout in progress first."); return; }
+  s.status = "active";
+  s.finishedAt = null;
+  persist(s);
+  toast("Reopened. Tap Finish workout when you're done.");
+  go("workout", s.id);
+}
 document.addEventListener("click", (ev) => {
   const b = ev.target.closest("[data-act]");
   if (!b) return;
@@ -1202,6 +1214,11 @@ document.addEventListener("click", (ev) => {
   else if (act === "done" && s) toggleSet(s, +b.dataset.i, +b.dataset.s);
   else if (act === "skip" && s) { const x = s.ex[+b.dataset.i]; x.skipped = !x.skipped; persist(s); softRender(); }
   else if (act === "wun" && s) { state.settings["wu" + s.day + "-" + b.dataset.i] = +b.dataset.n; persistSettings(); $("#wu-" + b.dataset.i).innerHTML = warmupHtml(s, +b.dataset.i); }
+  else if (act === "reopen" && s && s.status === "done") {
+    if (reopenArm !== s.id) { reopenArm = s.id; b.textContent = "Tap again to reopen"; setTimeout(() => { reopenArm = null; if (b.isConnected) b.textContent = "Reopen workout (finished by accident)"; }, 4000); return; }
+    reopenArm = null;
+    reopenSession(s);
+  }
   else if (act === "del" && s) {
     if (delArm !== s.id) { delArm = s.id; b.textContent = "Tap again to delete"; setTimeout(() => { delArm = null; if (b.isConnected) b.textContent = "Delete workout"; }, 4000); return; }
     delArm = null;
