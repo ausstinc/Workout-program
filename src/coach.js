@@ -43,14 +43,15 @@ function coachTime(t, opts) {
 }
 
 // One set, e.g. "315 lb x 6 reps (RIR 1)", "Bodyweight x 12 reps", "45 seconds".
-function coachSetText(t, def, unit) {
+// pr: whether this set is a new best (the app works it out; defaults to the stored flag).
+function coachSetText(t, def, unit, pr = t.pr) {
   const w = coachNum(t.w), r = coachNum(t.r), q = String(t.rir ?? "").trim();
   let s;
   if (def.timed) s = (r != null ? r : "?") + " seconds" + (w ? " with " + coachW(w) + " " + unit + " added" : "");
   else s = (w == null || w === 0 ? "Bodyweight" : coachW(w) + " " + unit) + " x " + (r != null ? r : "?") + " reps";
   const extra = [];
   if (q !== "") extra.push("RIR " + q);
-  if (t.pr) extra.push("new best");
+  if (pr) extra.push("new best");
   return s + (extra.length ? " (" + extra.join(", ") + ")" : "");
 }
 
@@ -70,7 +71,7 @@ function coachSessionText(program, s, opts = {}) {
     if (x.skipped) lines.push("•\tSkipped");
     else x.sets.forEach((t, k) => {
       const typed = coachNum(t.w) != null || coachNum(t.r) != null;
-      lines.push("•\tSet " + (k + 1) + ": " + (t.done ? coachSetText(t, def, unit) : typed ? coachSetText(t, def, unit) + " (not marked done)" : "not done"));
+      lines.push("•\tSet " + (k + 1) + ": " + (t.done ? coachSetText(t, def, unit, opts.isPR ? opts.isPR(s, i, k) : t.pr) : typed ? coachSetText(t, def, unit) + " (not marked done)" : "not done"));
     });
     const notes = [];
     if (x.name !== def.name) notes.push("swapped in for " + coachExName(def.name));
