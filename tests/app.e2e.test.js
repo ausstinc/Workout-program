@@ -192,6 +192,9 @@ test("non-deload weeks look exactly the same as the build on main", { skip: !OLD
     const grab = async () => html.push((await page.innerHTML("#main")).replace(/id="elapsed">[^<]*</, 'id="elapsed"><').replace(/Started \d+ min ago/, "Started ago")
       // The assistance checkbox now shows on pull-up and dip cards in every week; nothing else may differ.
       .replace(/<label class="assistsw"[\s\S]*?<\/label>/g, "")
+      // Progress for assisted exercises now treats less help as better (tested separately).
+      .replace(/<section class="card"><label class="field" for="pex">[\s\S]*?<\/section>/, "")
+      .replace(/<tr><td>Assisted [\s\S]*?<\/tr>/g, "")
       // Plate loading: the card panel, plate lines in warm-ups and the Guide calculator (tested separately).
       .replace(/<details data-pl="\d+">[\s\S]*?<\/details>/g, "")
       .replace(/<div class="(muted small|small muted)">(Working [^<]*|[^<]*(per side|on the end)[^<]*)<\/div>/g, "")
@@ -531,5 +534,70 @@ test("finishing a workout copies its coach summary", async () => {
   await page.waitForFunction(() => /^Saved: /.test((document.querySelector(".toast") || {}).textContent || ""));
   assert.doesNotMatch(await page.textContent(".toast"), /copied/i);
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "untouched");
+  assert.deepEqual(errors, []);
+});
+
+test("PR badges on assisted exercises: less help is a PR, more help is not", async () => {
+  const srv = await serve(NEW);
+  const { page, errors } = await open(srv);
+  const history = deloadHistory(); // week 6 Upper: Assisted Pull-Up 100 x 7, 100 x 6
+  // An older bug flagged more assistance as a PR; that stored flag must no longer show.
+  const easier = session(5, 1, [[], [[120, 8], [120, 8]], []]);
+  easier.startedAt = history["t-w6d1"].startedAt + 864e5; easier.finishedAt = easier.startedAt + 3600e3;
+  easier.ex[1].sets[0].pr = true;
+  history[easier.id] = easier;
+  await seed(page, srv.url, history);
+  const before = await stored(page);
+
+  await page.goto(srv.url + "#w-" + easier.id);
+  assert.equal(await page.$("#ex-1 .pr"), null, "120 lb of help after 100 is not a PR, even with the old stored flag");
+
+  await page.click("[data-tab=program]");
+  await page.click('[data-act=week][data-w="8"]');
+  await start(page, 8, 1);
+  const tick = async (si, w, r) => { await page.fill("#w-1-" + si, String(w)); await page.fill("#r-1-" + si, String(r)); await page.click('#ex-1 [data-act=done][data-s="' + si + '"]'); };
+  await tick(0, 110, 9);
+  assert.equal(await page.$("#ex-1 .set:nth-of-type(2) .pr"), null, "more help for more reps: no PR");
+  await tick(1, 90, 6);
+  assert.ok(await page.$("#ex-1 .pr"), "less help than ever, in the rep range: PR");
+  assert.equal(await page.$$eval("#ex-1 .pr", (els) => els.length), 1);
+
+  // Progress: least assistance, lower is better.
+  await page.goto(srv.url + "#progress");
+  await page.selectOption("#pex", "Assisted Pull-Up");
+  assert.match(await page.textContent("#main .eyebrow"), /Least assistance \(lb\), lower is better/);
+  assert.match(await page.textContent("#main"), /Assisted Pull-Up[^]*?90 assist×6/);
+
+  const after = await stored(page);
+  for (const id of Object.keys(history)) assert.deepEqual(after.sessions[id], before.sessions[id], "session " + id + " unchanged");
+  assert.deepEqual(errors, []);
+});
+
+test("a skipped exercise can be unskipped, with anything logged kept", async () => {
+  const srv = await serve(NEW);
+  const { page, errors } = await open(srv);
+  await seed(page, srv.url, deloadHistory());
+  await page.click("[data-tab=program]");
+  await page.click('[data-act=week][data-w="8"]');
+  await start(page, 8, 0);
+  await page.fill("#w-0-0", "315"); await page.fill("#r-0-0", "6");
+  await page.click('#ex-0 [data-act=done][data-s="0"]');
+  await page.click("#ex-0 .row [data-act=skip]"); // the accidental tap
+  assert.ok(await page.isVisible("#ex-0 .unskip"), "Unskip shows on the collapsed card");
+  assert.equal(await page.isVisible("#w-0-0"), false);
+  assert.match(await page.textContent("#main .sub"), /1\/3 sets/, "skipped sets drop out of the count");
+  await page.click("#ex-0 .unskip [data-act=skip]");
+  assert.equal(await page.$("#ex-0 .unskip"), null);
+  assert.equal(await page.inputValue("#w-0-0"), "315", "what you logged is still there");
+  const live = Object.values((await stored(page)).sessions).find((s) => s.status === "active");
+  assert.equal(live.ex[0].skipped, false);
+  assert.deepEqual(live.ex[0].sets[0], { ...live.ex[0].sets[0], w: "315", r: "6", done: true });
+
+  // Also on a finished workout, from History.
+  await page.click("[data-act=finish]");
+  await page.goto(srv.url + "#w-" + live.id);
+  await page.click("#ex-1 .row [data-act=skip]");
+  await page.click("#ex-1 .unskip [data-act=skip]");
+  assert.equal(Object.values((await stored(page)).sessions).find((s) => s.id === live.id).ex[1].skipped, false);
   assert.deepEqual(errors, []);
 });
